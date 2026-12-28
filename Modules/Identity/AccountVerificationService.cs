@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OpenIddict.Abstractions;
 using YSuper_BE.Data;
 using YSuper_BE.Modules.Users;
 
@@ -12,18 +13,27 @@ namespace YSuper_BE.Modules.Identity;
 // Internal only. No host DI registration or HTTP route until the mailbox and public abuse controls are reviewed.
 public interface IAccountVerificationMailbox
 {
-    Task DeliverAsync(string recipient, Guid challengeId, string secret, DateTimeOffset expiresAt,
-        CancellationToken cancellationToken);
+    Task DeliverAsync(string recipient, IdentityChallengeKind purpose, Guid challengeId, string secret,
+        DateTimeOffset expiresAt, CancellationToken cancellationToken);
+    Task NotifyPasswordChangedAsync(string recipient, CancellationToken cancellationToken);
 }
+
+// Adapters must map transport failures to this exception without exposing message contents.
+public sealed class AccountMailboxUnavailableException() : Exception("Account mailbox unavailable.") { }
 
 public enum RegistrationStatus { Accepted, Invalid }
 
 // Instantiate in one request scope only. Do not log passwords, mailbox payloads, or challenge secrets.
 public sealed class AccountVerificationService(
-    AppDbContext db, UserManager<ApplicationUser> users, TimeProvider clock, IAccountVerificationMailbox mailbox)
+    AppDbContext db, UserManager<ApplicationUser> users, TimeProvider clock, IAccountVerificationMailbox mailbox,
+    IOpenIddictAuthorizationManager authorizations, IOpenIddictTokenManager tokens,
+    ILogger<AccountVerificationService> logger)
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan RecoveryLifetime = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan DeliveryCooldown = TimeSpan.FromMinutes(2);
     public const int MaxAttempts = 5;
+    public const int MaxDeliveriesPerDay = 5;
 
     public async Task<RegistrationStatus> RegisterAsync(string? email, string? password, string? displayName,
         CancellationToken ct = default)
@@ -76,48 +86,180 @@ public sealed class AccountVerificationService(
                 return RegistrationStatus.Accepted;
             }
         }
-        // Only after commit. Delivery is not durable or retried here; resend/outbox is a future gate.
-        await mailbox.DeliverAsync(email, challenge.Id, secret, challenge.ExpiresAt, ct);
+        // Only after commit. Delivery is not durable; a bounded resend is available.
+        await DeliverAsync(email, challenge, secret, ct);
+        return RegistrationStatus.Accepted;
+    }
+
+    // Return the same accepted result whether the address exists, is eligible, or is throttled.
+    // Public HTTP timing equivalence, per-IP limits and anti-abuse controls remain a separate release gate.
+    public Task<RegistrationStatus> ResendVerificationAsync(string? email, CancellationToken ct = default)
+        => IssueReplacementAsync(email, IdentityChallengeKind.VerifyEmail, ct);
+
+    public Task<RegistrationStatus> RequestRecoveryAsync(string? email, CancellationToken ct = default)
+        => IssueReplacementAsync(email, IdentityChallengeKind.RecoverPassword, ct);
+
+    private async Task<RegistrationStatus> IssueReplacementAsync(string? email, IdentityChallengeKind purpose, CancellationToken ct)
+    {
+        email = email?.Trim();
+        if (string.IsNullOrEmpty(email) || email.Length > 254 || !new EmailAddressAttribute().IsValid(email))
+            return RegistrationStatus.Accepted;
+        var normalized = users.NormalizeEmail(email);
+        if (string.IsNullOrEmpty(normalized)) return RegistrationStatus.Accepted;
+        var id = await db.Users.AsNoTracking().Where(x => x.NormalizedEmail == normalized)
+            .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
+        if (id is null) return RegistrationStatus.Accepted;
+
+        IdentityChallenge challenge;
+        string secret;
+        string recipient;
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            // All issue/consume operations for an account take this row lock first, even across workers.
+            var user = await LockUserAsync(id.Value, ct);
+            if (user is null || user.DisabledAt != null || user.NormalizedEmail != normalized
+                || string.IsNullOrEmpty(user.Email) || string.IsNullOrEmpty(user.PasswordHash)
+                || user.EmailConfirmed != (purpose == IdentityChallengeKind.RecoverPassword))
+                return RegistrationStatus.Accepted;
+            recipient = user.Email;
+            var now = clock.GetUtcNow();
+            var history = db.IdentityChallenges.Where(x => x.UserId == user.Id && x.Kind == purpose);
+            if (await history.AnyAsync(x => x.CreatedAt > now - DeliveryCooldown, ct)
+                || await history.CountAsync(x => x.CreatedAt > now.AddDays(-1), ct) >= MaxDeliveriesPerDay)
+                return RegistrationStatus.Accepted;
+            var version = Guid.NewGuid();
+            // Supersede even expired or attempt-exhausted outstanding challenges for this purpose.
+            await history.Where(x => x.ConsumedAt == null)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.ConsumedAt, (DateTimeOffset?)now)
+                    .SetProperty(x => x.Version, version), ct);
+            secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            challenge = new IdentityChallenge
+            {
+                UserId = user.Id, Kind = purpose, CreatedAt = now, MaxAttempts = MaxAttempts,
+                ExpiresAt = now + (purpose == IdentityChallengeKind.VerifyEmail ? Lifetime : RecoveryLifetime)
+            };
+            challenge.Digest = Digest(challenge, user, secret);
+            db.IdentityChallenges.Add(challenge);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        await DeliverAsync(recipient, challenge, secret, ct);
         return RegistrationStatus.Accepted;
     }
 
     // A valid mailbox secret AND knowledge of the registration password are required.
-    // This prevents confirming an account pre-registered with someone else's email and password.
     public async Task<bool> VerifyAsync(Guid challengeId, string? secret, string? password, CancellationToken ct = default)
     {
         if (challengeId == Guid.Empty || string.IsNullOrEmpty(password) || password.Length > 256) return false;
-        var now = clock.GetUtcNow();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var challenge = await db.IdentityChallenges.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == challengeId && x.Kind == IdentityChallengeKind.VerifyEmail
-                && x.ConsumedAt == null && x.ExpiresAt > now && x.Attempts < x.MaxAttempts, ct);
-        if (challenge is null) return false;
-        var user = await users.FindByIdAsync(challenge.UserId.ToString("D"));
-        if (user is null || user.DisabledAt != null || user.EmailConfirmed) return false;
-
-        var match = secret?.Length == 64 && CryptographicOperations.FixedTimeEquals(
-            Convert.FromHexString(challenge.Digest), Convert.FromHexString(Digest(challenge, user, secret)));
-        var valid = match && await users.CheckPasswordAsync(user, password);
-        var commitTime = clock.GetUtcNow();
-        var eligible = db.IdentityChallenges.Where(x => x.Id == challenge.Id
-            && x.Kind == IdentityChallengeKind.VerifyEmail && x.ConsumedAt == null
-            && x.ExpiresAt > commitTime && x.Attempts < x.MaxAttempts);
-        var nextVersion = Guid.NewGuid();
-        var changed = valid
-            ? await eligible.Where(x => x.Version == challenge.Version).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConsumedAt, (DateTimeOffset?)commitTime)
-                .SetProperty(x => x.Version, nextVersion), ct)
-            : await eligible.ExecuteUpdateAsync(s => s.SetProperty(x => x.Attempts, x => x.Attempts + 1)
-                .SetProperty(x => x.Version, nextVersion), ct);
-        if (changed != 1) return false;
+        var (user, challenge) = await LockChallengeAsync(challengeId, IdentityChallengeKind.VerifyEmail, ct);
+        if (challenge is null || user is null || user.EmailConfirmed) return false;
+        var valid = Matches(challenge, user, secret) && await users.CheckPasswordAsync(user, password);
+        var now = clock.GetUtcNow();
+        if (!await RecordAttemptAsync(challenge, valid, now, ct)) return false;
         if (valid)
         {
             user.EmailConfirmed = true;
-            user.UpdatedAt = commitTime;
-            // Identity's optimistic concurrency stamp protects against simultaneous user changes.
+            user.UpdatedAt = now;
             if (!(await users.UpdateAsync(user)).Succeeded) return false;
         }
         await tx.CommitAsync(ct);
         return valid;
+    }
+
+    public async Task<bool> ResetPasswordAsync(Guid challengeId, string? secret, string? newPassword,
+        CancellationToken ct = default)
+    {
+        if (challengeId == Guid.Empty || string.IsNullOrEmpty(newPassword) || newPassword.Length > 256) return false;
+        string recipient;
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            var (user, challenge) = await LockChallengeAsync(challengeId, IdentityChallengeKind.RecoverPassword, ct);
+            if (user is null || challenge is null || !user.EmailConfirmed || string.IsNullOrEmpty(user.Email)
+                || string.IsNullOrEmpty(user.PasswordHash)) return false;
+            recipient = user.Email;
+            var valid = Matches(challenge, user, secret);
+            var now = clock.GetUtcNow();
+            if (!await RecordAttemptAsync(challenge, valid, now, ct)) return false;
+            if (!valid)
+            {
+                await tx.CommitAsync(ct);
+                return false;
+            }
+            // Use Identity's standard password validation, hashing and security-stamp rotation.
+            // The Identity reset token is generated and consumed internally, never delivered or stored.
+            var identityToken = await users.GeneratePasswordResetTokenAsync(user);
+            user.UpdatedAt = now;
+            user.AccessFailedCount = 0;
+            user.LockoutEnd = null;
+            if (!(await users.ResetPasswordAsync(user, identityToken, newPassword)).Succeeded)
+                return false; // Roll back consumption and all account changes on validation/concurrency failure.
+
+            var version = Guid.NewGuid();
+            await db.IdentityChallenges.Where(x => x.UserId == user.Id && x.ConsumedAt == null)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.ConsumedAt, (DateTimeOffset?)now)
+                    .SetProperty(x => x.Version, version), ct);
+            await db.IdentitySessions.Where(x => x.UserId == user.Id && x.RevokedAt == null)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.RevokedAt, (DateTimeOffset?)now)
+                    .SetProperty(x => x.Version, version), ct);
+            // Provider APIs use the same scoped AppDbContext transaction. Never revoke by client or null subject.
+            var subject = user.Id.ToString("D");
+            await authorizations.RevokeBySubjectAsync(subject, ct);
+            await tokens.RevokeBySubjectAsync(subject, ct);
+            await tx.CommitAsync(ct);
+        }
+        // Do not auto-login. Send a separate non-secret notice after commit.
+        try { await mailbox.NotifyPasswordChangedAsync(recipient, ct); }
+        catch (AccountMailboxUnavailableException) { logger.LogWarning("Password-change notification unavailable."); }
+        return true;
+    }
+
+    private async Task<ApplicationUser?> LockUserAsync(Guid id, CancellationToken ct)
+    {
+        // Parameterized PostgreSQL SELECT FOR UPDATE, scoped only to the exact immutable ID.
+        var rows = await db.Users.FromSqlInterpolated(
+            $"SELECT * FROM public.\"AspNetUsers\" WHERE \"Id\" = {id} FOR UPDATE")
+            .AsTracking().ToListAsync(ct);
+        return rows.SingleOrDefault();
+    }
+
+    private async Task<(ApplicationUser? User, IdentityChallenge? Challenge)> LockChallengeAsync(
+        Guid challengeId, IdentityChallengeKind purpose, CancellationToken ct)
+    {
+        var userId = await db.IdentityChallenges.AsNoTracking()
+            .Where(x => x.Id == challengeId && x.Kind == purpose).Select(x => (Guid?)x.UserId).SingleOrDefaultAsync(ct);
+        if (userId is null) return (null, null);
+        var user = await LockUserAsync(userId.Value, ct);
+        if (user is null || user.DisabledAt != null) return (null, null);
+        var now = clock.GetUtcNow();
+        var challenge = await db.IdentityChallenges.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.Id == challengeId && x.Kind == purpose && x.UserId == user.Id
+            && x.ConsumedAt == null && x.ExpiresAt > now && x.CreatedAt <= now && x.Attempts < x.MaxAttempts, ct);
+        return (user, challenge);
+    }
+
+    private async Task<bool> RecordAttemptAsync(IdentityChallenge challenge, bool valid, DateTimeOffset now, CancellationToken ct)
+    {
+        var eligible = db.IdentityChallenges.Where(x => x.Id == challenge.Id && x.UserId == challenge.UserId
+            && x.Kind == challenge.Kind && x.Version == challenge.Version && x.ConsumedAt == null
+            && x.ExpiresAt > now && x.Attempts < x.MaxAttempts);
+        var version = Guid.NewGuid();
+        var changed = valid
+            ? await eligible.ExecuteUpdateAsync(set => set.SetProperty(x => x.ConsumedAt, (DateTimeOffset?)now)
+                .SetProperty(x => x.Version, version), ct)
+            : await eligible.ExecuteUpdateAsync(set => set.SetProperty(x => x.Attempts, x => x.Attempts + 1)
+                .SetProperty(x => x.Version, version), ct);
+        return changed == 1;
+    }
+
+    private static bool Matches(IdentityChallenge challenge, ApplicationUser user, string? secret)
+        => secret?.Length == 64 && CryptographicOperations.FixedTimeEquals(
+            Convert.FromHexString(challenge.Digest), Convert.FromHexString(Digest(challenge, user, secret)));
+
+    private async Task DeliverAsync(string recipient, IdentityChallenge challenge, string secret, CancellationToken ct)
+    {
+        try { await mailbox.DeliverAsync(recipient, challenge.Kind, challenge.Id, secret, challenge.ExpiresAt, ct); }
+        catch (AccountMailboxUnavailableException) { logger.LogWarning("Account challenge delivery unavailable."); }
     }
 
     // Purpose, recipient identity, and security stamp binding invalidates altered account or purpose.

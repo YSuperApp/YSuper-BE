@@ -1,0 +1,82 @@
+name: Identity migration preparation (draft only)
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'Modules/Identity/**'
+      - 'Modules/Users/**'
+      - 'Data/**'
+      - 'YSuper-BE.csproj'
+      - '.github/workflows/identity-migration-prepare.yml'
+permissions:
+  contents: read
+jobs:
+  prepare-identity:
+    if: github.head_ref == 'phase02/identity-schema'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ysuper_ci
+          POSTGRES_USER: ysuper_ci
+          POSTGRES_PASSWORD: fixture_only_password
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ysuper_ci -d ysuper_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: 'Host=127.0.0.1;Port=5432;Database=ysuper_ci;Username=ysuper_ci;Password=fixture_only_password'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore to generate lockfile (draft; main verify stays locked)
+        run: dotnet restore YSuper-BE.csproj
+      - name: Generate reviewed EF migration sources
+        run: |
+          dotnet build YSuper-BE.csproj --configuration Release --no-restore
+          dotnet tool install dotnet-ef --version 10.0.16 --tool-path /tmp/ysuper-tools
+          /tmp/ysuper-tools/dotnet-ef migrations add IdentityFoundation --no-build --configuration Release
+          dotnet build YSuper-BE.csproj --configuration Release --no-restore
+          /tmp/ysuper-tools/dotnet-ef migrations has-pending-model-changes --no-build --configuration Release
+      - name: Test full migration SQL twice (CI only)
+        run: bash scripts/verify-foundation.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Check real PostgreSQL schema, constraints and zero seeded accounts
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci <<'SQL'
+          DO $$
+          BEGIN
+            IF to_regclass('public."AspNetUsers"') IS NULL OR to_regclass('public."AspNetRoles"') IS NULL OR
+               to_regclass('public."UserProfiles"') IS NULL OR to_regclass('public."IdentitySessions"') IS NULL OR
+               to_regclass('public."IdentityChallenges"') IS NULL OR to_regclass('public."OpenIddictApplications"') IS NULL OR
+               to_regclass('public."OpenIddictAuthorizations"') IS NULL OR to_regclass('public."OpenIddictTokens"') IS NULL OR
+               to_regclass('public."DataProtectionKeys"') IS NULL THEN
+              RAISE EXCEPTION 'Missing identity tables';
+            END IF;
+            IF (SELECT count(*) FROM "AspNetUsers") <> 0 OR (SELECT count(*) FROM "IdentitySessions") <> 0 THEN
+              RAISE EXCEPTION 'Unexpected preseeded accounts or sessions';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='CK_IdentitySessions_Expiry') OR
+               NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='CK_IdentityChallenges_Attempts') THEN
+              RAISE EXCEPTION 'Missing expiry or attempt constraints';
+            END IF;
+          END $$;
+          SQL
+      - name: Publish generated sources and tested SQL for review (never apply cloud)
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-identity-foundation-${{ github.sha }}
+          path: |
+            packages.lock.json
+            Migrations/
+            artifacts/migrations/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,7 +1,12 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.DataProtection;
+using OpenIddict.Abstractions;
+using static OpenIddict.Abstractions.OpenIddictConstants;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using YSuper_BE.Data;
@@ -10,16 +15,21 @@ using YSuper_BE.Modules.Identity;
 if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
     throw new InvalidOperationException("Isolated CI fixture only.");
 var services = new ServiceCollection();
+var revokeFault = new FixtureRevocationFault();
 services.AddLogging();
 services.AddDbContext<AppDbContext>(o =>
 {
     o.UseNpgsql("Host=127.0.0.1;Port=5432;Database=ysuper_ci;Username=ysuper_ci;Password=fixture_only_password");
     o.UseOpenIddict();
+    o.AddInterceptors(revokeFault);
 });
 var clock = new FixtureClock(DateTimeOffset.UtcNow);
 var mailbox = new FixtureMailbox();
 services.AddSingleton<TimeProvider>(clock);
 services.AddIdentityFoundation();
+// Test only: Identity's internal reset-token provider, never configured in the gated cloud host.
+services.AddDataProtection().UseEphemeralDataProtectionProvider();
+new IdentityBuilder(typeof(ApplicationUser), services).AddDefaultTokenProviders();
 services.AddSingleton<IAccountVerificationMailbox>(mailbox);
 services.AddScoped<AccountVerificationService>();
 await using var root = services.BuildServiceProvider();
@@ -36,10 +46,62 @@ Task<RegistrationStatus> Register(string email, string p) => With(sp =>
     sp.GetRequiredService<AccountVerificationService>().RegisterAsync(email, p, "Fixture Account"));
 Task<bool> Verify(Guid id, string secret, string password) => With(sp =>
     sp.GetRequiredService<AccountVerificationService>().VerifyAsync(id, secret, password));
+Task<RegistrationStatus> Resend(string email) => With(sp =>
+    sp.GetRequiredService<AccountVerificationService>().ResendVerificationAsync(email));
+Task<RegistrationStatus> Recover(string email) => With(sp =>
+    sp.GetRequiredService<AccountVerificationService>().RequestRecoveryAsync(email));
+Task<bool> Reset(Guid id, string secret, string password) => With(sp =>
+    sp.GetRequiredService<AccountVerificationService>().ResetPasswordAsync(id, secret, password));
 Task<ApplicationUser?> User(string email) => With(sp =>
     sp.GetRequiredService<UserManager<ApplicationUser>>().FindByEmailAsync(email));
 Task<IdentityChallenge> Challenge(Guid id) => With(sp =>
     sp.GetRequiredService<AppDbContext>().IdentityChallenges.AsNoTracking().SingleAsync(x => x.Id == id));
+var clientId = prefix + "client";
+string? applicationId = null;
+string? authorizationA = null, authorizationB = null, tokenA = null, refreshA = null, tokenB = null;
+ClaimsPrincipal Principal(Guid id) => new(new ClaimsIdentity([new Claim("sub", id.ToString("D"))], "fixture"));
+Task<SessionView?> Session(Guid id) => With(sp => sp.GetRequiredService<SessionLifecycleService>()
+    .CreateAsync(Principal(id),clientId,null));
+Task<bool> Active(Guid id,Guid session) => With(sp => sp.GetRequiredService<SessionLifecycleService>()
+    .IsActiveAsync(Principal(id),session,clientId));
+Task<bool> Password(string email,string p) => With(async sp => {
+    var manager=sp.GetRequiredService<UserManager<ApplicationUser>>();
+    var user=(await manager.FindByEmailAsync(email))!;
+    return await manager.CheckPasswordAsync(user,p);
+});
+async Task<string> MakeAuthorization(Guid userId)
+{
+    return await With(async sp => {
+        var manager=sp.GetRequiredService<IOpenIddictAuthorizationManager>();
+        var entity=await manager.CreateAsync(new OpenIddictAuthorizationDescriptor {
+            ApplicationId=applicationId, Subject=userId.ToString("D"), Status=Statuses.Valid, Type=AuthorizationTypes.Permanent,
+            CreationDate=clock.GetUtcNow()
+        });
+        return (await manager.GetIdAsync(entity))!;
+    });
+}
+async Task<string> MakeToken(Guid userId,string authorization,string type)
+{
+    return await With(async sp => {
+        var manager=sp.GetRequiredService<IOpenIddictTokenManager>();
+        var entity=await manager.CreateAsync(new OpenIddictTokenDescriptor {
+            ApplicationId=applicationId, AuthorizationId=authorization, Subject=userId.ToString("D"),
+            Status=Statuses.Valid, Type=type, CreationDate=clock.GetUtcNow(),
+            ExpirationDate=clock.GetUtcNow().AddMinutes(15)
+        });
+        return (await manager.GetIdAsync(entity))!;
+    });
+}
+Task<bool> TokenStatus(string id,string status)=>With(async sp=>{
+    var manager=sp.GetRequiredService<IOpenIddictTokenManager>();
+    var entity=(await manager.FindByIdAsync(id))!;
+    return await manager.HasStatusAsync(entity,status);
+});
+Task<bool> AuthorizationStatus(string id,string status)=>With(async sp=>{
+    var manager=sp.GetRequiredService<IOpenIddictAuthorizationManager>();
+    var entity=(await manager.FindByIdAsync(id))!;
+    return await manager.HasStatusAsync(entity,status);
+});
 try
 {
     Check(await Register(Address("invalid"), "short") == RegistrationStatus.Invalid && mailbox.Count == 0,
@@ -91,13 +153,137 @@ try
     Check(duplicate.All(x=>x==RegistrationStatus.Accepted) && mailbox.HasExactlyOne(Address("parallel")),
         "concurrent duplicate registration accepted once without duplicate delivery");
     Check(!await Verify(Guid.NewGuid(), ma.Secret, pw), "unknown challenge rejected");
-    Console.WriteLine("PASS isolated account verification. No public HTTP routes or external email.");
+    // Resend is generic and does not create a second challenge during cooldown.
+    var missing=Address("missing");
+    Check(await Resend(missing)==RegistrationStatus.Accepted
+        && await Resend(Address("a"))==RegistrationStatus.Accepted
+        && await Recover(missing)==RegistrationStatus.Accepted
+        && await Recover(Address("b"))==RegistrationStatus.Accepted
+        && mailbox.Deliveries(Address("a"),IdentityChallengeKind.VerifyEmail)==1
+        && mailbox.Deliveries(Address("b"),IdentityChallengeKind.RecoverPassword)==0,
+        "generic response; verified resend and unverified recovery suppressed");
+    Check(await Register(Address("resend"),pw)==RegistrationStatus.Accepted,"register resend fixture");
+    var old=mailbox.Get(Address("resend"));
+    Check(await Resend(Address("resend"))==RegistrationStatus.Accepted
+        && mailbox.Deliveries(Address("resend"),IdentityChallengeKind.VerifyEmail)==1,"resend cooldown");
+    clock.Advance(AccountVerificationService.DeliveryCooldown+TimeSpan.FromSeconds(1));
+    var resends=await Task.WhenAll(Resend(Address("resend")),Resend(Address("resend")));
+    var newer=mailbox.Get(Address("resend"));
+    Check(resends.All(x=>x==RegistrationStatus.Accepted) && newer.Id!=old.Id
+        && mailbox.Deliveries(Address("resend"),IdentityChallengeKind.VerifyEmail)==2
+        && (await Challenge(old.Id)).ConsumedAt.HasValue,"concurrent resend delivers only one replacement");
+    Check(!await Verify(old.Id,old.Secret,pw) && await Verify(newer.Id,newer.Secret,pw),"old verification superseded; replacement works");
+
+    Check(await Register(Address("budget"),pw)==RegistrationStatus.Accepted,"delivery-budget fixture");
+    for(int i=1;i<AccountVerificationService.MaxDeliveriesPerDay;i++){
+        clock.Advance(AccountVerificationService.DeliveryCooldown+TimeSpan.FromSeconds(1));
+        await Resend(Address("budget"));
+    }
+    clock.Advance(AccountVerificationService.DeliveryCooldown+TimeSpan.FromSeconds(1));
+    Check(await Resend(Address("budget"))==RegistrationStatus.Accepted
+        && mailbox.Deliveries(Address("budget"),IdentityChallengeKind.VerifyEmail)==AccountVerificationService.MaxDeliveriesPerDay,
+        "rolling daily delivery budget");
+
+    // Prepare two independent confirmed users, device sessions and synthetic OpenIddict entries.
+    Check(await Register(Address("control"),pw)==RegistrationStatus.Accepted,"control registration");
+    var controlMail=mailbox.Get(Address("control"));
+    Check(await Verify(controlMail.Id,controlMail.Secret,pw),"control verified");
+    var b=(await User(Address("control")))!;
+    var s1=(await Session(a.Id))!.Id;
+    var s2=(await Session(a.Id))!.Id;
+    var s3=(await Session(b.Id))!.Id;
+    applicationId=await With(async sp=>{
+        var manager=sp.GetRequiredService<IOpenIddictApplicationManager>();
+        var entity=await manager.CreateAsync(new OpenIddictApplicationDescriptor {
+            ClientId=clientId, ClientType=ClientTypes.Public, DisplayName="CI-only recovery fixture"
+        });
+        return (await manager.GetIdAsync(entity))!;
+    });
+    authorizationA=await MakeAuthorization(a.Id);
+    authorizationB=await MakeAuthorization(b.Id);
+    tokenA=await MakeToken(a.Id,authorizationA,TokenTypeHints.AccessToken);
+    refreshA=await MakeToken(a.Id,authorizationA,TokenTypeHints.RefreshToken);
+    tokenB=await MakeToken(b.Id,authorizationB,TokenTypeHints.AccessToken);
+    var before=(await User(Address("a")))!;
+    var recoveryRace=await Task.WhenAll(Recover(Address("a")),Recover(Address("a")));
+    var recovery=mailbox.Get(Address("a"),IdentityChallengeKind.RecoverPassword);
+    var challenge=await Challenge(recovery.Id);
+    Check(recoveryRace.All(x=>x==RegistrationStatus.Accepted)
+        && mailbox.Deliveries(Address("a"),IdentityChallengeKind.RecoverPassword)==1
+        && challenge.Kind==IdentityChallengeKind.RecoverPassword && challenge.Digest!=recovery.Secret
+        && challenge.ExpiresAt-challenge.CreatedAt==AccountVerificationService.RecoveryLifetime,
+        "single recovery delivery, purpose-bound digest and 15m expiry");
+    Check(await Active(a.Id,s1) && await Password(Address("a"),pw) && await TokenStatus(tokenA,Statuses.Valid),
+        "request alone does not change password or revoke sessions/tokens");
+    Check(!await Verify(recovery.Id,recovery.Secret,pw) && !await Reset(ma.Id,ma.Secret,other),
+        "purpose substitution denied");
+    Check(!await Reset(recovery.Id,new string('0',64),other) && (await Challenge(recovery.Id)).Attempts==1,
+        "incorrect recovery secret consumes attempt");
+    Check(!await Reset(recovery.Id,recovery.Secret,"short") && (await Challenge(recovery.Id)).ConsumedAt==null
+        && await Password(Address("a"),pw) && await Active(a.Id,s1)
+        && await AuthorizationStatus(authorizationA,Statuses.Valid),"weak password rolls back challenge/session changes");
+    clock.Advance(AccountVerificationService.DeliveryCooldown+TimeSpan.FromSeconds(1));
+    Check(await Recover(Address("a"))==RegistrationStatus.Accepted,"reissue recovery");
+    var latest=mailbox.Get(Address("a"),IdentityChallengeKind.RecoverPassword);
+    Check(!await Reset(recovery.Id,recovery.Secret,other) && (await Challenge(recovery.Id)).ConsumedAt.HasValue,
+        "superseded recovery denied");
+    // Fault after the Identity update and authorization revocation, on token DML.
+    // Confirm the shared transaction rolls everything back, not just challenge consumption.
+    revokeFault.Arm();
+    var rolledBack=false;
+    try { await Reset(latest.Id,latest.Secret,other); }
+    catch(InvalidOperationException ex) when(ex.Message==FixtureRevocationFault.Message) { rolledBack=true; }
+    Check(rolledBack && (await Challenge(latest.Id)).ConsumedAt==null
+        && (await User(Address("a")))!.SecurityStamp==before.SecurityStamp
+        && await Password(Address("a"),pw) && await Active(a.Id,s1)
+        && await TokenStatus(tokenA,Statuses.Valid) && await AuthorizationStatus(authorizationA,Statuses.Valid)
+        && mailbox.Notices(Address("a"))==0,"late token revocation fault rolls back password, proof, sessions and grant");
+    var resets=await Task.WhenAll(Reset(latest.Id,latest.Secret,other),Reset(latest.Id,latest.Secret,other));
+    var after=(await User(Address("a")))!;
+    Check(resets.Count(x=>x)==1 && after.SecurityStamp!=before.SecurityStamp
+        && await Password(Address("a"),other) && !await Password(Address("a"),pw)
+        && (await Challenge(latest.Id)).ConsumedAt.HasValue && mailbox.Notices(Address("a"))==1,
+        "concurrent reset commits once; password and security stamp rotated; notice once");
+    Check(!await Active(a.Id,s1) && !await Active(a.Id,s2) && await Active(b.Id,s3)
+        && await TokenStatus(tokenA,Statuses.Revoked) && await TokenStatus(refreshA,Statuses.Revoked)
+        && await AuthorizationStatus(authorizationA,Statuses.Revoked)
+        && await TokenStatus(tokenB,Statuses.Valid) && await AuthorizationStatus(authorizationB,Statuses.Valid)
+        && await Password(Address("control"),pw),"reset revokes owned sessions, OIDC access/refresh/grant; other account unchanged");
+    Check(!await Reset(latest.Id,latest.Secret,pw),"recovery replay rejected");
+    Check(await Recover(Address("control"))==RegistrationStatus.Accepted,"expiry fixture recovery");
+    var expire=mailbox.Get(Address("control"),IdentityChallengeKind.RecoverPassword);
+    clock.Advance(AccountVerificationService.RecoveryLifetime+TimeSpan.FromSeconds(1));
+    Check(!await Reset(expire.Id,expire.Secret,other) && await Password(Address("control"),pw),
+        "expired recovery rejected");
+    Check(await Recover(Address("control"))==RegistrationStatus.Accepted,"attempt fixture recovery");
+    var attempts=mailbox.Get(Address("control"),IdentityChallengeKind.RecoverPassword);
+    var guesses=await Task.WhenAll(Enumerable.Range(0,AccountVerificationService.MaxAttempts)
+        .Select(_=>Reset(attempts.Id,new string('1',64),other)));
+    Check(guesses.All(x=>!x) && (await Challenge(attempts.Id)).Attempts==AccountVerificationService.MaxAttempts
+        && !await Reset(attempts.Id,attempts.Secret,other),"concurrent invalid recovery attempts enforced");
+    // Delivery failure must not expose existence; bounded resend can recover after cooldown.
+    mailbox.FailNext();
+    Check(await Register(Address("delivery"),pw)==RegistrationStatus.Accepted
+        && mailbox.Deliveries(Address("delivery"),IdentityChallengeKind.VerifyEmail)==0,
+        "sanitized delivery failure returns accepted");
+    clock.Advance(AccountVerificationService.DeliveryCooldown+TimeSpan.FromSeconds(1));
+    Check(await Resend(Address("delivery"))==RegistrationStatus.Accepted
+        && mailbox.Deliveries(Address("delivery"),IdentityChallengeKind.VerifyEmail)==1,
+        "bounded resend after failed delivery");
+    Console.WriteLine("PASS isolated verification, resend and recovery; no HTTP endpoints or external email.");
+
 }
 finally
 {
     await With(async sp =>
     {
         var db = sp.GetRequiredService<AppDbContext>();
+        if (applicationId is not null)
+        {
+            var apps=sp.GetRequiredService<IOpenIddictApplicationManager>();
+            var app=await apps.FindByIdAsync(applicationId);
+            if(app is not null) await apps.DeleteAsync(app);
+        }
         return await db.Users.Where(x => x.Email!.StartsWith(prefix) && x.Email.EndsWith("@example.invalid")).ExecuteDeleteAsync();
     });
 }
@@ -120,16 +306,49 @@ sealed class FixtureMailbox : IAccountVerificationMailbox
         public Guid Id { get; } = id;
         public string Secret { get; } = secret;
     }
-    private readonly ConcurrentDictionary<string, Message> messages = new(StringComparer.OrdinalIgnoreCase);
-    public int Count => messages.Count;
-    public Message Get(string email) => messages[email];
-    public bool HasExactlyOne(string email) => messages.ContainsKey(email);
-    public Task DeliverAsync(string recipient, Guid challengeId, string secret, DateTimeOffset expiresAt, CancellationToken ct)
+    private readonly ConcurrentDictionary<string,ConcurrentQueue<Message>> messages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string,int> notices = new(StringComparer.OrdinalIgnoreCase);
+    private int failNext;
+    public void FailNext()=>Interlocked.Exchange(ref failNext,1);
+    private static string Key(string email,IdentityChallengeKind kind)=>email+"|"+kind;
+    public int Count => messages.Values.Sum(q=>q.Count);
+    public Message Get(string email,IdentityChallengeKind kind=IdentityChallengeKind.VerifyEmail)
+        => messages[Key(email,kind)].Last();
+    public int Deliveries(string email,IdentityChallengeKind kind)
+        => messages.TryGetValue(Key(email,kind),out var q)?q.Count:0;
+    public bool HasExactlyOne(string email) => Deliveries(email,IdentityChallengeKind.VerifyEmail)==1;
+    public int Notices(string email)=>notices.TryGetValue(email,out var count)?count:0;
+    public Task DeliverAsync(string recipient,IdentityChallengeKind purpose,Guid challengeId,string secret,
+        DateTimeOffset expiresAt,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!recipient.EndsWith("@example.invalid", StringComparison.OrdinalIgnoreCase)
-            || !messages.TryAdd(recipient, new Message(challengeId, secret)))
-            throw new InvalidOperationException("Fixture mailbox rejected delivery.");
+        if(!recipient.EndsWith("@example.invalid",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Fixture mailbox rejected non-synthetic delivery.");
+        if(Interlocked.Exchange(ref failNext,0)==1) throw new AccountMailboxUnavailableException();
+        messages.GetOrAdd(Key(recipient,purpose),_=>new()).Enqueue(new Message(challengeId,secret));
         return Task.CompletedTask;
+    }
+    public Task NotifyPasswordChangedAsync(string recipient,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if(!recipient.EndsWith("@example.invalid",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Fixture mailbox rejected non-synthetic delivery.");
+        notices.AddOrUpdate(recipient,1,(_,n)=>n+1);
+        return Task.CompletedTask;
+    }
+}
+
+sealed class FixtureRevocationFault : DbCommandInterceptor
+{
+    public const string Message="CI-only simulated token revocation failure.";
+    private int armed;
+    public void Arm()=>Interlocked.Exchange(ref armed,1);
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+        CommandEventData eventData,InterceptionResult<int> result,CancellationToken cancellationToken=default)
+    {
+        if(command.CommandText.Contains("UPDATE",StringComparison.OrdinalIgnoreCase)
+            && command.CommandText.Contains("\"OpenIddictTokens\"",StringComparison.Ordinal)
+            && Interlocked.Exchange(ref armed,0)==1) throw new InvalidOperationException(Message);
+        return base.NonQueryExecutingAsync(command,eventData,result,cancellationToken);
     }
 }

@@ -116,10 +116,11 @@ public sealed class AccountVerificationService(
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
             // All issue/consume operations for an account take this row lock first, even across workers.
-            var user = await LockUserAsync(id.Value, ct);
+            var user = await IdentityAccountLock.AcquireAsync(db, id.Value, ct);
             if (user is null || user.DisabledAt != null || user.NormalizedEmail != normalized
                 || string.IsNullOrEmpty(user.Email) || string.IsNullOrEmpty(user.PasswordHash)
-                || user.EmailConfirmed != (purpose == IdentityChallengeKind.RecoverPassword))
+                || user.EmailConfirmed != (purpose == IdentityChallengeKind.RecoverPassword)
+                || (purpose == IdentityChallengeKind.RecoverPassword && user.TwoFactorEnabled))
                 return RegistrationStatus.Accepted;
             recipient = user.Email;
             var now = clock.GetUtcNow();
@@ -175,7 +176,7 @@ public sealed class AccountVerificationService(
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
             var (user, challenge) = await LockChallengeAsync(challengeId, IdentityChallengeKind.RecoverPassword, ct);
-            if (user is null || challenge is null || !user.EmailConfirmed || string.IsNullOrEmpty(user.Email)
+            if (user is null || challenge is null || !user.EmailConfirmed || user.TwoFactorEnabled || string.IsNullOrEmpty(user.Email)
                 || string.IsNullOrEmpty(user.PasswordHash)) return false;
             recipient = user.Email;
             var valid = Matches(challenge, user, secret);
@@ -214,22 +215,13 @@ public sealed class AccountVerificationService(
         return true;
     }
 
-    private async Task<ApplicationUser?> LockUserAsync(Guid id, CancellationToken ct)
-    {
-        // Parameterized PostgreSQL SELECT FOR UPDATE, scoped only to the exact immutable ID.
-        var rows = await db.Users.FromSqlInterpolated(
-            $"SELECT * FROM public.\"AspNetUsers\" WHERE \"Id\" = {id} FOR UPDATE")
-            .AsTracking().ToListAsync(ct);
-        return rows.SingleOrDefault();
-    }
-
     private async Task<(ApplicationUser? User, IdentityChallenge? Challenge)> LockChallengeAsync(
         Guid challengeId, IdentityChallengeKind purpose, CancellationToken ct)
     {
         var userId = await db.IdentityChallenges.AsNoTracking()
             .Where(x => x.Id == challengeId && x.Kind == purpose).Select(x => (Guid?)x.UserId).SingleOrDefaultAsync(ct);
         if (userId is null) return (null, null);
-        var user = await LockUserAsync(userId.Value, ct);
+        var user = await IdentityAccountLock.AcquireAsync(db, userId.Value, ct);
         if (user is null || user.DisabledAt != null) return (null, null);
         var now = clock.GetUtcNow();
         var challenge = await db.IdentityChallenges.AsNoTracking().SingleOrDefaultAsync(x =>

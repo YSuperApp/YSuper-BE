@@ -30,7 +30,9 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(connectionString);
     options.UseOpenIddict();
 });
-builder.Services.AddIdentityFoundation(); // Registers stores only; no public auth endpoints yet.
+builder.Services.AddIdentityFoundation();
+using var identityRuntime = IdentityRuntime.Load(builder.Configuration);
+identityRuntime?.Register(builder.Services);
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("postgresql", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
@@ -40,6 +42,7 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
 
 var app = builder.Build();
 
+identityRuntime?.ApplyTransportBoundary(app); // Before HTTPS handling and authentication.
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 
@@ -55,6 +58,11 @@ else
 }
 
 app.UseCors("Frontend");
+if (identityRuntime is not null)
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+}
 app.MapControllers();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });

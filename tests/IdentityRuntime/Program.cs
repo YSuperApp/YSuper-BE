@@ -75,7 +75,7 @@ using (var runtime = IdentityRuntime.Load(Build(config))!)
     using var auth = await client.GetAsync(issuer + "connect/authorize");
     Check(auth.StatusCode == HttpStatusCode.NotFound, "authorize closed");
     using var wrongHost = new HttpRequestMessage(HttpMethod.Get, issuer + ".well-known/openid-configuration");
-    wrongHost.Headers.Host = "untrusted.example.invalid";
+    wrongHost.Headers.Host = "127.0.0.1:5299"; // same TLS name, deliberately wrong authority port
     Check((await client.SendAsync(wrongHost)).StatusCode == HttpStatusCode.BadRequest, "incorrect host rejected");
     using var spoof = new HttpRequestMessage(HttpMethod.Get, insecure + ".well-known/openid-configuration");
     spoof.Headers.Host = "127.0.0.1:5298";

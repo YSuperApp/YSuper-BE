@@ -36,6 +36,15 @@ jobs:
       - run: dotnet restore YSuper-BE.csproj --locked-mode
       - run: dotnet build YSuper-BE.csproj --configuration Release --no-restore
       - run: bash scripts/verify-foundation.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Publish tested migration SQL for manual review (no cloud apply)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ef-migration-${{ github.sha }}
+          path: artifacts/migrations/
+          if-no-files-found: error
+          retention-days: 7
       - run: docker build --tag ysuper-be-ci .
       - name: Dependency report (review before release)
         if: always()

@@ -35,8 +35,14 @@ public sealed class AccountVerificationService(
     public const int MaxAttempts = 5;
     public const int MaxDeliveriesPerDay = 5;
 
-    public async Task<RegistrationStatus> RegisterAsync(string? email, string? password, string? displayName,
-        CancellationToken ct = default)
+    public Task<RegistrationStatus> RegisterAsync(string? email, string? password, string? displayName,
+        CancellationToken ct = default) => RegisterCoreAsync(email,password,displayName,false,ct);
+    // Only the HTTP adapter uses this fixed role; callers cannot nominate any role.
+    public Task<RegistrationStatus> RegisterCustomerAsync(string? email,string? password,string? displayName,
+        CancellationToken ct = default) => RegisterCoreAsync(email,password,displayName,true,ct);
+
+    private async Task<RegistrationStatus> RegisterCoreAsync(string? email,string? password,string? displayName,
+        bool assignCustomer,CancellationToken ct)
     {
         email = email?.Trim();
         displayName = displayName?.Trim();
@@ -73,6 +79,13 @@ public sealed class AccountVerificationService(
                 if (!result.Succeeded)
                     return result.Errors.Any(e => e.Code is "DuplicateEmail" or "DuplicateUserName")
                         ? RegistrationStatus.Accepted : RegistrationStatus.Invalid;
+                if (assignCustomer)
+                {
+                    // The role must already be provisioned by the operator; never seed it from HTTP.
+                    if (!await db.Roles.AsNoTracking().AnyAsync(r=>r.Name==IdentityAccessPolicy.Customer,ct) ||
+                        !(await users.AddToRoleAsync(account,IdentityAccessPolicy.Customer)).Succeeded)
+                        throw new InvalidOperationException("Customer role is not provisioned.");
+                }
                 challenge.Digest = Digest(challenge, account, secret);
                 db.IdentityChallenges.Add(challenge);
                 await db.SaveChangesAsync(ct);

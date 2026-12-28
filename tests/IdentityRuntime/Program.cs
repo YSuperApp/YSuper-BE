@@ -1,5 +1,12 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
+using OpenIddict.Abstractions;
+using static OpenIddict.Abstractions.OpenIddictConstants;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -11,6 +18,7 @@ using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -133,7 +141,214 @@ using (var runtime = IdentityRuntime.Load(Build(rotated))!)
     await app.StopAsync();
 }
 
-Console.WriteLine("PASS secure OIDC discovery configuration; no tokens/accounts/clients issued. PostgreSQL is disposable CI.");
+Console.WriteLine("PASS secure OIDC discovery and key rotation without issuance.");
+
+// Actual runtime registration and routing, not the separate IdentityWire test host.
+var activation = new Dictionary<string,string?>(rotated);
+const string clientId="ysuper-activation-ci";
+const string callback="https://127.0.0.1:5299/callback";
+var prefix="host-"+Guid.NewGuid().ToString("N");
+var emailA=prefix+"-a@example.invalid";
+var emailB=prefix+"-b@example.invalid";
+activation["IdentityServer:UserFlows:Enabled"]="true";
+activation["IdentityServer:UserFlows:ClientId"]=clientId;
+activation["IdentityServer:UserFlows:RedirectUri"]=callback;
+activation["IdentityServer:UserFlows:TestEmails:0"]=emailA;
+activation["IdentityServer:UserFlows:TestEmails:1"]=emailB;
+var noParent=new Dictionary<string,string?>(activation){["IdentityServer:Enabled"]="false"};
+try { using var impossible=IdentityRuntime.Load(Build(noParent)); throw new Exception("Expected missing parent gate"); }
+catch(InvalidOperationException){Console.WriteLine("PASS user flow opt-in requires parent runtime gate");}
+var invalidAllow=new Dictionary<string,string?>(activation){["IdentityServer:UserFlows:TestEmails:1"]="not-allowed@real.example"};
+try { using var impossible=IdentityRuntime.Load(Build(invalidAllow)); throw new Exception("Expected synthetic allowlist rejection"); }
+catch(InvalidOperationException){Console.WriteLine("PASS user flow activation rejects non-synthetic allowlist");}
+using(var runtime=IdentityRuntime.Load(Build(activation))!)
+{
+    try { await using var impossible=BuildHost(runtime); throw new Exception("Expected missing mailbox rejection"); }
+    catch(InvalidOperationException){Console.WriteLine("PASS user flow activation fails closed without mailbox adapter");}
+    var mailbox=new ActivationMailbox();
+    await using var adminApp=BuildHost(runtime,mailbox);
+    var runtimePassword=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    const string runtimeRole="ysuper_runtime_activation_ci";
+    var runtimePg=new NpgsqlConnectionStringBuilder(pg){Username=runtimeRole,Password=runtimePassword}.ConnectionString;
+    Guid roleId;
+    await using(var seed=adminApp.Services.CreateAsyncScope())
+    {
+        var ownerDb=seed.ServiceProvider.GetRequiredService<AppDbContext>();
+        await ownerDb.Database.ExecuteSqlRawAsync($"CREATE ROLE {runtimeRole} LOGIN PASSWORD '{runtimePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS");
+        await ownerDb.Database.ExecuteSqlRawAsync("""
+            GRANT USAGE ON SCHEMA public TO ysuper_runtime_activation_ci;
+            GRANT SELECT ON "__EFMigrationsHistory","AspNetRoles","OpenIddictApplications","OpenIddictScopes" TO ysuper_runtime_activation_ci;
+            GRANT SELECT,INSERT ON "DataProtectionKeys","AspNetUserRoles" TO ysuper_runtime_activation_ci;
+            GRANT SELECT,INSERT,UPDATE ON "AspNetUsers","UserProfiles","IdentitySessions","IdentityChallenges",
+                "OpenIddictTokens","OpenIddictAuthorizations" TO ysuper_runtime_activation_ci;
+            """);
+        var roles=seed.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
+        Check(!await roles.RoleExistsAsync(IdentityAccessPolicy.Customer),"activation disposable Customer role absent");
+        var role=new IdentityRole<Guid>{Id=Guid.NewGuid(),Name=IdentityAccessPolicy.Customer};
+        Check((await roles.CreateAsync(role)).Succeeded,"activation disposable Customer role seeded");
+        roleId=role.Id;
+        var clients=seed.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+        await clients.CreateAsync(new OpenIddictApplicationDescriptor{
+            ClientId=clientId,ClientType=ClientTypes.Public,ConsentType=ConsentTypes.Explicit,
+            RedirectUris={new Uri(callback)},
+            Permissions={Permissions.Endpoints.Authorization,Permissions.Endpoints.Token,
+                Permissions.GrantTypes.AuthorizationCode,Permissions.GrantTypes.RefreshToken,Permissions.ResponseTypes.Code,
+                Permissions.Prefixes.Scope+IdentityAccessPolicy.ReadProfile,Permissions.Prefixes.Scope+IdentityAccessPolicy.WriteProfile},
+            Requirements={Requirements.Features.ProofKeyForCodeExchange}
+        });
+    }
+    await using var app=BuildHost(runtime,mailbox,runtimePg);
+    await app.StartAsync();
+    try
+    {
+        await using(var scope=app.Services.CreateAsyncScope())
+        {
+            var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var connected=await db.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync();
+            Check(connected==runtimeRole,"actual host connects using restricted PostgreSQL runtime role");
+            foreach(var command in new[]{"CREATE TABLE unauthorized_host_fixture (id integer)",
+                "UPDATE \"AspNetRoles\" SET \"Name\"=\"Name\" WHERE false",
+                "DELETE FROM \"AspNetUsers\" WHERE false","UPDATE \"__EFMigrationsHistory\" SET \"ProductVersion\"=\"ProductVersion\" WHERE false"})
+            {
+                try{await db.Database.ExecuteSqlRawAsync(command);throw new Exception("Unexpected runtime privilege.");}
+                catch(PostgresException ex) when(ex.SqlState=="42501"){Console.WriteLine("PASS restricted actual runtime denies DDL/admin/delete/history write");}
+            }
+        }
+        using var a=CreateClient(); using var b=CreateClient(); using var guest=CreateClient();
+        var password=Convert.ToHexString(RandomNumberGenerator.GetBytes(24))+"Aa1!";
+        var newPassword=Convert.ToHexString(RandomNumberGenerator.GetBytes(24))+"Bb2!";
+        Check((await guest.GetAsync(issuer+"api/v1/me")).StatusCode==HttpStatusCode.Unauthorized,"actual host denies anonymous profile");
+        using(var csrfLess=await guest.PostAsJsonAsync(issuer+"identity/register",new {email=emailA,password,displayName="A"}))
+            Check(csrfLess.StatusCode==HttpStatusCode.BadRequest,"actual registration missing CSRF/origin denied");
+        using(var foreign=await Post(guest,"identity/register",new {email="outside@example.invalid",password,displayName="X"}))
+            Check(foreign.StatusCode==HttpStatusCode.BadRequest && mailbox.Count==0,"actual host rejects non-allowlisted registration");
+        using(var originWrong=await Post(guest,"identity/register",new {email=emailA,password,displayName="A"},wrongOrigin:true))
+            Check(originWrong.StatusCode==HttpStatusCode.BadRequest && mailbox.Count==0,"actual host rejects cross-origin signup");
+        using(var roleOverride=await Post(guest,"identity/register",new {email=emailA,password,displayName="A",role="Admin"}))
+            Check(roleOverride.StatusCode==HttpStatusCode.BadRequest && mailbox.Count==0,"actual registration rejects role override");
+        foreach(var entry in new[]{(a,emailA,"A"),(b,emailB,"B")})
+        {
+            using var signup=await Post(entry.Item1,"identity/register",new{email=entry.Item2,password,displayName=entry.Item3});
+            Check(signup.StatusCode==HttpStatusCode.Accepted && signup.Headers.CacheControl?.NoStore==true,"actual registration accepted and no-store");
+            using var unverified=await Post(entry.Item1,"identity/login",new{email=entry.Item2,password});
+            Check(unverified.StatusCode==HttpStatusCode.Unauthorized,"actual login unverified denied");
+            var proof=mailbox.Read(entry.Item2);
+            using var verify=await Post(entry.Item1,"identity/verify",new{challengeId=proof.Id,secret=proof.Secret,password});
+            Check(verify.StatusCode==HttpStatusCode.NoContent,"actual verify consumed mailbox challenge");
+            using var login=await Post(entry.Item1,"identity/login",new{email=entry.Item2,password});
+            Check(login.StatusCode==HttpStatusCode.NoContent,"actual login secure interaction cookie issued");
+        }
+        var tokenA=await Issue(a,true);
+        var tokenB=await Issue(b,false);
+        using var viewA=await SendBearer(a,HttpMethod.Get,"api/v1/me",tokenA.Access);
+        using var viewB=await SendBearer(b,HttpMethod.Get,"api/v1/me",tokenB.Access);
+        Check(viewA.StatusCode==HttpStatusCode.OK && viewB.StatusCode==HttpStatusCode.OK &&
+            viewA.Headers.CacheControl?.NoStore==true,"actual host protected profiles returned");
+        using var ja=JsonDocument.Parse(await viewA.Content.ReadAsStringAsync());
+        using var jb=JsonDocument.Parse(await viewB.Content.ReadAsStringAsync());
+        var subjectA=ja.RootElement.GetProperty("subject").GetGuid();
+        var subjectB=jb.RootElement.GetProperty("subject").GetGuid();
+        var versionA=ja.RootElement.GetProperty("version").GetGuid();
+        Check(subjectA!=subjectB && ja.RootElement.GetProperty("displayName").GetString()=="A" &&
+            jb.RootElement.GetProperty("displayName").GetString()=="B","actual account isolation");
+        using var overridePatch=await SendBearer(a,HttpMethod.Patch,"api/v1/me",tokenA.Access,new{displayName="X",version=versionA,userId=subjectB});
+        Check(overridePatch.StatusCode==HttpStatusCode.BadRequest,"actual profile rejects owner override");
+        using var patch=await SendBearer(a,HttpMethod.Patch,"api/v1/me",tokenA.Access,new{displayName="A changed",version=versionA});
+        Check(patch.StatusCode==HttpStatusCode.OK,"actual scoped profile write");
+        using var stale=await SendBearer(a,HttpMethod.Patch,"api/v1/me",tokenA.Access,new{displayName="Stale",version=versionA});
+        Check(stale.StatusCode==HttpStatusCode.Conflict,"actual profile stale conflicts");
+        using var logout=await SendBearer(b,HttpMethod.Post,"api/v1/me/logout",tokenB.Access);
+        Check(logout.StatusCode==HttpStatusCode.NoContent &&
+            (await SendBearer(b,HttpMethod.Get,"api/v1/me",tokenB.Access)).StatusCode==HttpStatusCode.Unauthorized,
+            "actual logout revokes exact grant");
+        using var recoveryClient=CreateClient();
+        using var recovery=await Post(recoveryClient,"identity/recovery",new{email=emailA});
+        Check(recovery.StatusCode==HttpStatusCode.Accepted,"actual recovery generic accepted");
+        var reset=mailbox.Read(emailA);
+        using var changed=await Post(recoveryClient,"identity/reset",new{challengeId=reset.Id,secret=reset.Secret,password=newPassword});
+        Check(changed.StatusCode==HttpStatusCode.NoContent &&
+            (await SendBearer(a,HttpMethod.Get,"api/v1/me",tokenA.Access)).StatusCode==HttpStatusCode.Unauthorized,
+            "actual recovery resets password and revokes prior access");
+        using var replay=await Post(recoveryClient,"identity/reset",new{challengeId=reset.Id,secret=reset.Secret,password=newPassword});
+        Check(replay.StatusCode==HttpStatusCode.BadRequest,"actual recovery challenge replay denied");
+        using var old=await Post(recoveryClient,"identity/login",new{email=emailA,password});
+        using var fresh=await Post(recoveryClient,"identity/login",new{email=emailA,password=newPassword});
+        Check(old.StatusCode==HttpStatusCode.Unauthorized && fresh.StatusCode==HttpStatusCode.NoContent,"actual old password denied/new login accepted");
+        Console.WriteLine("PASS actual gated runtime host signup, verification, consent request binding, token, profile, logout and recovery");
+    }
+    finally
+    {
+        await app.StopAsync();
+        await using var cleanup=adminApp.Services.CreateAsyncScope();
+        var clients=cleanup.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+        var client=await clients.FindByClientIdAsync(clientId);
+        if(client is not null) await clients.DeleteAsync(client);
+        var db=cleanup.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Users.Where(u=>u.Email==emailA||u.Email==emailB).ExecuteDeleteAsync();
+        await db.Roles.Where(r=>r.Id==roleId).ExecuteDeleteAsync();
+        NpgsqlConnection.ClearAllPools();
+        await db.Database.ExecuteSqlRawAsync("DROP OWNED BY ysuper_runtime_activation_ci; DROP ROLE ysuper_runtime_activation_ci;");
+
+    }
+    async Task<HttpResponseMessage> Post(HttpClient http,string path,object payload,bool wrongOrigin=false)
+    {
+        using var meta=JsonDocument.Parse(await http.GetStringAsync(issuer+"identity/csrf"));
+        using var req=new HttpRequestMessage(HttpMethod.Post,issuer+path){Content=JsonContent.Create(payload)};
+        req.Headers.Add("Origin",wrongOrigin?"https://untrusted.example.invalid":issuer.TrimEnd('/'));
+        req.Headers.Add("X-CSRF-TOKEN",meta.RootElement.GetProperty("csrf").GetString());
+        return await http.SendAsync(req);
+    }
+    async Task<(string Access,string Refresh)> Issue(HttpClient client,bool negative)
+    {
+        var verifier=WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(48));
+        var challenge=WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        var form=new Dictionary<string,string>{
+            ["client_id"]=clientId,["redirect_uri"]=callback,["response_type"]="code",
+            ["scope"]="openid offline_access profile.read profile.write",["state"]="actual-state",["nonce"]="actual-nonce",
+            ["code_challenge"]=challenge,["code_challenge_method"]="S256"};
+        using var get=await client.GetAsync(QueryHelpers.AddQueryString(issuer+"connect/authorize",form.ToDictionary(x=>x.Key,x=>(string?)x.Value)));
+        Check(get.StatusCode==HttpStatusCode.OK && get.Headers.Location is null,"actual authorize GET is read-only");
+        using var meta=JsonDocument.Parse(await get.Content.ReadAsStringAsync());
+        var proof=meta.RootElement.GetProperty("consent").GetString();
+        var csrf=meta.RootElement.GetProperty("csrf").GetString();
+        async Task<HttpResponseMessage> Consent(Dictionary<string,string> values,string? ticket)
+        {
+            using var req=new HttpRequestMessage(HttpMethod.Post,issuer+"connect/authorize"){Content=new FormUrlEncodedContent(values)};
+            req.Headers.Add("Origin",issuer.TrimEnd('/'));
+            req.Headers.Add("X-CSRF-TOKEN",csrf);
+            if(ticket is not null)req.Headers.Add("X-YSUPER-CONSENT",ticket);
+            return await client.SendAsync(req);
+        }
+        if(negative)
+        {
+            using var missing=await Consent(form,null);
+            Check(!HasCode(missing),"actual consent missing request binding denied");
+            var altered=new Dictionary<string,string>(form){["state"]="substituted-state"};
+            using var substituted=await Consent(altered,proof);
+            Check(!HasCode(substituted),"actual consent altered state denied");
+        }
+        using var consent=await Consent(form,proof);
+        Check(HasCode(consent),"actual consent bound to exact request issues code");
+        var code=QueryHelpers.ParseQuery(consent.Headers.Location!.Query)["code"].ToString();
+        using var response=await client.PostAsync(issuer+"connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
+            ["grant_type"]="authorization_code",["client_id"]=clientId,["redirect_uri"]=callback,
+            ["code"]=code,["code_verifier"]=verifier}));
+        Check(response.StatusCode==HttpStatusCode.OK,"actual token endpoint exchanges code");
+        using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Check(json.RootElement.GetProperty("expires_in").GetInt32() is >0 and <=900,"actual access token <=15 minutes");
+        return(json.RootElement.GetProperty("access_token").GetString()!,json.RootElement.GetProperty("refresh_token").GetString()!);
+    }
+    static bool HasCode(HttpResponseMessage reply)=> (int)reply.StatusCode<500 && reply.Headers.Location is Uri uri &&
+        uri.IsAbsoluteUri && QueryHelpers.ParseQuery(uri.Query).ContainsKey("code");
+    async Task<HttpResponseMessage> SendBearer(HttpClient client,HttpMethod method,string path,string token,object? payload=null)
+    {
+        using var req=new HttpRequestMessage(method,issuer+path);
+        req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
+        if(payload is not null)req.Content=JsonContent.Create(payload);
+        return await client.SendAsync(req);
+    }
+}
+
 
 IConfiguration Build(Dictionary<string,string?> values) => new ConfigurationBuilder().AddInMemoryCollection(values).Build();
 void Put(Dictionary<string,string?> values, string role, int index, X509Certificate2 cert)
@@ -149,7 +364,7 @@ void Reject(string label, Action<Dictionary<string,string?>> edit)
     catch (InvalidOperationException) { Console.WriteLine("PASS reject " + label); return; }
     throw new InvalidOperationException("Expected rejection: " + label);
 }
-WebApplication BuildHost(IdentityRuntime runtime)
+WebApplication BuildHost(IdentityRuntime runtime,ActivationMailbox? mailbox=null,string? connection=null)
 {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders(); // never record fixture secret material or protocol bodies
@@ -158,13 +373,15 @@ WebApplication BuildHost(IdentityRuntime runtime)
         o.Listen(IPAddress.Loopback, 5298, l => l.UseHttps(server));
         o.Listen(IPAddress.Loopback, 5299);
     });
-    builder.Services.AddDbContext<AppDbContext>(o => { o.UseNpgsql(pg); o.UseOpenIddict(); });
+    builder.Services.AddDbContext<AppDbContext>(o => { o.UseNpgsql(connection??pg); o.UseOpenIddict(); });
     builder.Services.AddIdentityFoundation();
+    if(mailbox is not null) builder.Services.AddSingleton<IAccountVerificationMailbox>(mailbox);
     runtime.Register(builder.Services);
     var app = builder.Build();
     runtime.ApplyTransportBoundary(app);
     app.UseAuthentication();
     app.UseAuthorization();
+    runtime.MapUserFlows(app);
     app.MapGet("/fixture/alive", () => Results.Ok());
     return app;
 }
@@ -221,4 +438,17 @@ static void Check(bool condition, string description)
 {
     if (!condition) throw new InvalidOperationException("FAILED " + description);
     Console.WriteLine("PASS " + description);
+}
+
+sealed class ActivationMailbox:IAccountVerificationMailbox
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,(Guid Id,string Secret)> proofs=new();
+    public int Count=>proofs.Count;
+    public (Guid Id,string Secret) Read(string email)=>proofs[email];
+    public Task DeliverAsync(string recipient,IdentityChallengeKind purpose,Guid challengeId,string secret,DateTimeOffset expiresAt,CancellationToken ct)
+    {
+        if(!recipient.EndsWith("@example.invalid",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Unexpected external recipient.");
+        proofs[recipient]=(challengeId,secret);return Task.CompletedTask;
+    }
+    public Task NotifyPasswordChangedAsync(string recipient,CancellationToken ct)=>Task.CompletedTask;
 }

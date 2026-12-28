@@ -50,3 +50,41 @@ jobs:
         if: always()
         run: dotnet list YSuper-BE.csproj package --vulnerable --include-transitive
         continue-on-error: true
+  identity-spike:
+    name: identity-spike
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ysuper_identity_ci
+          POSTGRES_USER: ysuper_ci
+          POSTGRES_PASSWORD: fixture_only_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ysuper_ci -d ysuper_identity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore provider spike (generate lock file for review)
+        run: dotnet restore tests/IdentitySpike/IdentitySpike.csproj
+      - name: Build isolated provider spike
+        run: dotnet build tests/IdentitySpike/IdentitySpike.csproj --configuration Release --no-restore
+      - name: PostgreSQL and OIDC HTTP integration
+        run: bash tests/IdentitySpike/run.sh
+      - name: Upload generated dependency lock for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-spike-lock-${{ github.sha }}
+          path: tests/IdentitySpike/packages.lock.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Reject vulnerable provider dependencies
+        run: dotnet list tests/IdentitySpike/IdentitySpike.csproj package --vulnerable --include-transitive

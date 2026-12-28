@@ -56,12 +56,14 @@ Check((await profiles.UpdateDisplayNameAsync(pa, "wrong version", profileB!.Vers
 Check((await profiles.GetAsync(pb))?.DisplayName == "account-b", "account B unchanged");
 Check((await profiles.UpdateDisplayNameAsync(pa, new string('a',81), Guid.NewGuid())).Status == ProfileWriteStatus.Invalid,
     "profile length validated");
-var sa = await sessions.CreateAsync(pa,"fixture-client","device A");
-var sb = await sessions.CreateAsync(pb,"fixture-client","device B");
-var second = await sessions.CreateAsync(pa,"fixture-client","device A2");
+Check(await sessions.CreateAsync(pa,Guid.NewGuid().ToString(),"fixture-client",null) is null,
+    "wrong credential stamp denied");
+var sa = await sessions.CreateAsync(pa,a.SecurityStamp!,"fixture-client","device A");
+var sb = await sessions.CreateAsync(pb,b.SecurityStamp!,"fixture-client","device B");
+var second = await sessions.CreateAsync(pa,a.SecurityStamp!,"fixture-client","device A2");
 Check(sa is not null && sb is not null && second is not null, "distinct device sessions");
 Check(sa!.ExpiresAt-sa.CreatedAt == TimeSpan.FromDays(7), "absolute expiry seven days");
-Check(await sessions.CreateAsync(Principal(unverified.Id),"fixture-client",null) is null, "unverified cannot create session");
+Check(await sessions.CreateAsync(Principal(unverified.Id),unverified.SecurityStamp!,"fixture-client",null) is null, "unverified cannot create session");
 Check(await sessions.IsActiveAsync(pa,sa.Id,"fixture-client"), "owned session active");
 Check(!await sessions.IsActiveAsync(pb,sa.Id,"fixture-client"), "cross-account session denied");
 Check(!await sessions.IsActiveAsync(pa,sa.Id,"other-client"), "wrong client denied");
@@ -79,7 +81,7 @@ clock.Advance(TimeSpan.FromDays(6));
 Check(!await sessions.IsActiveAsync(pb,sb.Id,"fixture-client") && !await sessions.TouchAsync(pb,sb.Id,"fixture-client"), "absolute expiry denies touch/validation");
 b.DisabledAt=clock.GetUtcNow();
 await users.UpdateAsync(b);
-Check(await profiles.GetAsync(pb) is null && await sessions.CreateAsync(pb,"fixture-client",null) is null, "disabled user denied");
+Check(await profiles.GetAsync(pb) is null && await sessions.CreateAsync(pb,b.SecurityStamp!,"fixture-client",null) is null, "disabled user denied");
 await transaction.RollbackAsync();
 Console.WriteLine("PASS domain identity services; no test data persisted. OIDC wire refresh/revocation not tested here.");
 

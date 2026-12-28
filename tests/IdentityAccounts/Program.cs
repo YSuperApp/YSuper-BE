@@ -32,6 +32,8 @@ services.AddDataProtection().UseEphemeralDataProtectionProvider();
 new IdentityBuilder(typeof(ApplicationUser), services).AddDefaultTokenProviders();
 services.AddSingleton<IAccountVerificationMailbox>(mailbox);
 services.AddScoped<AccountVerificationService>();
+services.AddSingleton<CredentialDummyHash>();
+services.AddScoped<CredentialLoginService>();
 await using var root = services.BuildServiceProvider();
 var prefix = "account-" + Guid.NewGuid().ToString("N") + "-";
 string Address(string s) => prefix + s + "@example.invalid";
@@ -60,8 +62,12 @@ var clientId = prefix + "client";
 string? applicationId = null;
 string? authorizationA = null, authorizationB = null, tokenA = null, refreshA = null, tokenB = null;
 ClaimsPrincipal Principal(Guid id) => new(new ClaimsIdentity([new Claim("sub", id.ToString("D"))], "fixture"));
-Task<SessionView?> Session(Guid id) => With(sp => sp.GetRequiredService<SessionLifecycleService>()
-    .CreateAsync(Principal(id),clientId,null));
+Task<SessionView?> Session(Guid id) => With(async sp => {
+    var user=await sp.GetRequiredService<UserManager<ApplicationUser>>().FindByIdAsync(id.ToString("D"));
+    return await sp.GetRequiredService<SessionLifecycleService>().CreateAsync(Principal(id),user!.SecurityStamp!,clientId,null);
+});
+Task<CredentialSession?> Login(string email,string password,string? client=null) => With(sp =>
+    sp.GetRequiredService<CredentialLoginService>().LoginAsync(email,password,client??clientId,"fixture device"));
 Task<bool> Active(Guid id,Guid session) => With(sp => sp.GetRequiredService<SessionLifecycleService>()
     .IsActiveAsync(Principal(id),session,clientId));
 Task<bool> Password(string email,string p) => With(async sp => {
@@ -114,7 +120,7 @@ try
         && ca.Digest.Length == 64 && ca.UserId == a.Id && ca.Kind == IdentityChallengeKind.VerifyEmail
         && ca.ExpiresAt-ca.CreatedAt == AccountVerificationService.Lifetime, "unconfirmed, hashed password and purpose-bound digest");
     Check(await With(sp => sp.GetRequiredService<SessionLifecycleService>().CreateAsync(
-        new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub",a.Id.ToString("D"))], "fixture")), "client", null)) is null,
+        new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub",a.Id.ToString("D"))], "fixture")), a.SecurityStamp!, "client", null)) is null,
         "unverified account cannot create session");
     Check(await Register(Address("a").ToUpperInvariant(), other) == RegistrationStatus.Accepted
         && mailbox.Count == 1 && (await User(Address("a")))!.PasswordHash == a.PasswordHash,
@@ -199,6 +205,52 @@ try
         });
         return (await manager.GetIdAsync(entity))!;
     });
+    // Actual credential verification (internal only, no cookie/token endpoint).
+    Check(await Login(Address("missing"),pw) is null && await Login(Address("b"),pw) is null
+        && await Login(Address("a"),pw,"unregistered-client") is null,
+        "unknown account, unverified account and unregistered client denied generically");
+    var authenticated=await Login(Address("a").ToUpperInvariant(),pw);
+    Check(authenticated?.UserId==a.Id && await Active(a.Id,authenticated.Session.Id)
+        && authenticated.Session.ExpiresAt-authenticated.Session.CreatedAt==TimeSpan.FromDays(7),
+        "valid credentials create owned seven-day session for normalized email");
+    Check(await Login(Address("a"),other) is null && (await User(Address("a")))!.AccessFailedCount==1,
+        "invalid credential increments Identity failure count");
+    Check(await Login(Address("a"),pw) is not null && (await User(Address("a")))!.AccessFailedCount==0,
+        "correct credential resets failure count");
+    Check(await Register(Address("lockout"),pw)==RegistrationStatus.Accepted,"lockout account fixture");
+    var lockMail=mailbox.Get(Address("lockout"));
+    Check(await Verify(lockMail.Id,lockMail.Secret,pw),"lockout account verified");
+    var failLogins=await Task.WhenAll(Enumerable.Range(0,5).Select(_=>Login(Address("lockout"),other)));
+    var locked=(await User(Address("lockout")))!;
+    var remaining=locked.LockoutEnd-DateTimeOffset.UtcNow;
+    Check(failLogins.All(x=>x is null) && remaining>TimeSpan.FromMinutes(14)
+        && remaining<=TimeSpan.FromMinutes(15) && await Login(Address("lockout"),pw) is null,
+        "five concurrent failures lock account for 15 minutes, including correct password");
+    Check(await Login(Address("control"),pw) is not null,"other account unaffected by lockout");
+    Check(await With(async sp=>{
+        var mgr=sp.GetRequiredService<UserManager<ApplicationUser>>();
+        var user=(await mgr.FindByEmailAsync(Address("lockout")))!;
+        return (await mgr.SetLockoutEndDateAsync(user,DateTimeOffset.UtcNow.AddSeconds(-1))).Succeeded;
+    }) && await Login(Address("lockout"),pw) is not null,"expired lockout permits valid login");
+    Check(await With(async sp=>{
+        var mgr=sp.GetRequiredService<UserManager<ApplicationUser>>();
+        var user=(await mgr.FindByEmailAsync(Address("lockout")))!;
+        user.DisabledAt=clock.GetUtcNow();
+        return (await mgr.UpdateAsync(user)).Succeeded;
+    }) && await Login(Address("lockout"),pw) is null,"disabled account denied");
+    Check(await Register(Address("mfa"),pw)==RegistrationStatus.Accepted,"MFA fixture");
+    var mfaMail=mailbox.Get(Address("mfa"));
+    Check(await Verify(mfaMail.Id,mfaMail.Secret,pw),"MFA fixture confirmed");
+    Check(await With(async sp=>{
+        var mgr=sp.GetRequiredService<UserManager<ApplicationUser>>();
+        var user=(await mgr.FindByEmailAsync(Address("mfa")))!;
+        return (await mgr.SetTwoFactorEnabledAsync(user,true)).Succeeded;
+    }) && await Login(Address("mfa"),pw) is null && await Recover(Address("mfa"))==RegistrationStatus.Accepted
+        && mailbox.Deliveries(Address("mfa"),IdentityChallengeKind.RecoverPassword)==0,
+        "enabled MFA fails closed pending separate verified flow");
+    var fakePrincipal=new ClaimsPrincipal(new[] {new ClaimsIdentity([], "fixture"),
+        new ClaimsIdentity([new Claim("sub",a.Id.ToString("D"))])});
+    Check(AuthenticatedSubject.Read(fakePrincipal) is null,"unauthenticated identity cannot supply subject");
     authorizationA=await MakeAuthorization(a.Id);
     authorizationB=await MakeAuthorization(b.Id);
     tokenA=await MakeToken(a.Id,authorizationA,TokenTypeHints.AccessToken);
@@ -244,12 +296,28 @@ try
         && await Password(Address("a"),other) && !await Password(Address("a"),pw)
         && (await Challenge(latest.Id)).ConsumedAt.HasValue && mailbox.Notices(Address("a"))==1,
         "concurrent reset commits once; password and security stamp rotated; notice once");
-    Check(!await Active(a.Id,s1) && !await Active(a.Id,s2) && await Active(b.Id,s3)
+    Check(!await Active(a.Id,s1) && !await Active(a.Id,s2) && !await Active(a.Id,authenticated!.Session.Id) && await Active(b.Id,s3)
         && await TokenStatus(tokenA,Statuses.Revoked) && await TokenStatus(refreshA,Statuses.Revoked)
         && await AuthorizationStatus(authorizationA,Statuses.Revoked)
         && await TokenStatus(tokenB,Statuses.Valid) && await AuthorizationStatus(authorizationB,Statuses.Valid)
         && await Password(Address("control"),pw),"reset revokes owned sessions, OIDC access/refresh/grant; other account unchanged");
     Check(!await Reset(latest.Id,latest.Secret,pw),"recovery replay rejected");
+    Check(await With(sp=>sp.GetRequiredService<SessionLifecycleService>().CreateAsync(Principal(a.Id),
+        before.SecurityStamp!,clientId,null)) is null,"stale pre-reset stamp cannot create session");
+    Check(await Login(Address("a"),pw) is null && await Login(Address("a"),other) is not null,
+        "old password denied after reset and new password accepted");
+    Check(await Register(Address("race"),pw)==RegistrationStatus.Accepted,"login/reset race fixture");
+    var raceMail=mailbox.Get(Address("race"));
+    Check(await Verify(raceMail.Id,raceMail.Secret,pw) && await Recover(Address("race"))==RegistrationStatus.Accepted,
+        "race account confirmed and recovery requested");
+    var raceRecovery=mailbox.Get(Address("race"),IdentityChallengeKind.RecoverPassword);
+    var resetting=Reset(raceRecovery.Id,raceRecovery.Secret,other);
+    var loggingIn=Login(Address("race"),pw);
+    await Task.WhenAll(resetting,loggingIn);
+    var raceLogin=await loggingIn;
+    Check(await resetting && (raceLogin is null || !await Active(raceLogin.UserId,raceLogin.Session.Id))
+        && await Login(Address("race"),pw) is null && await Login(Address("race"),other) is not null,
+        "concurrent reset and old-password login leave no surviving stale session");
     Check(await Recover(Address("control"))==RegistrationStatus.Accepted,"expiry fixture recovery");
     var expire=mailbox.Get(Address("control"),IdentityChallengeKind.RecoverPassword);
     clock.Advance(AccountVerificationService.RecoveryLifetime+TimeSpan.FromSeconds(1));
@@ -270,7 +338,7 @@ try
     Check(await Resend(Address("delivery"))==RegistrationStatus.Accepted
         && mailbox.Deliveries(Address("delivery"),IdentityChallengeKind.VerifyEmail)==1,
         "bounded resend after failed delivery");
-    Console.WriteLine("PASS isolated verification, resend and recovery; no HTTP endpoints or external email.");
+    Console.WriteLine("PASS isolated verification, resend, recovery and credential sessions; no HTTP endpoints or external email.");
 
 }
 finally

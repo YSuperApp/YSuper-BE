@@ -12,25 +12,46 @@ public sealed record SessionView(Guid Id, string ClientId, string? DeviceLabel,
 // on every protected request and refresh. Refresh rotation/reuse handling stays with the provider.
 public sealed class SessionLifecycleService(AppDbContext db, TimeProvider time)
 {
-    public async Task<SessionView?> CreateAsync(ClaimsPrincipal principal, string registeredClientId,
-        string? deviceLabel, CancellationToken ct = default)
+    // For a previously authenticated provider flow only: expectedSecurityStamp must come
+    // from server-side credential proof, not user input or an unvalidated token claim.
+    // Password login uses CredentialLoginService; never expose this operation as a public route.
+    public async Task<SessionView?> CreateAsync(ClaimsPrincipal principal, string expectedSecurityStamp,
+        string registeredClientId, string? deviceLabel, CancellationToken ct = default)
     {
         var id = AuthenticatedSubject.Read(principal);
-        if (id is null || string.IsNullOrWhiteSpace(registeredClientId) || registeredClientId.Length > 100 ||
-            registeredClientId.Any(char.IsControl) || deviceLabel?.Length > 80 || deviceLabel?.Any(char.IsControl) == true)
+        if (id is null || string.IsNullOrEmpty(expectedSecurityStamp) ||
+            !ValidClientAndDevice(registeredClientId,deviceLabel)) return null;
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var user = await IdentityAccountLock.AcquireAsync(db,id.Value,ct);
+        if (user is null || !string.Equals(user.SecurityStamp,expectedSecurityStamp,StringComparison.Ordinal))
             return null;
-        if (!await db.Users.AsNoTracking().AnyAsync(u => u.Id == id && u.EmailConfirmed && u.DisabledAt == null, ct))
-            return null;
+        var session = await CreateLockedAsync(user,registeredClientId,deviceLabel,ct);
+        if (session is null) return null;
+        if (tx is not null) await tx.CommitAsync(ct);
+        return session;
+    }
+
+    internal static bool ValidClientAndDevice(string clientId,string? deviceLabel) =>
+        !string.IsNullOrWhiteSpace(clientId) && clientId.Length <= 100 && !clientId.Any(char.IsControl)
+        && (deviceLabel is null || (deviceLabel.Length <= 80 && !deviceLabel.Any(char.IsControl)));
+
+    internal async Task<SessionView?> CreateLockedAsync(ApplicationUser user,string registeredClientId,
+        string? deviceLabel,CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null) throw new InvalidOperationException("Session creation requires account lock.");
+        if (!user.EmailConfirmed || user.DisabledAt != null || string.IsNullOrEmpty(user.SecurityStamp)
+            || user.TwoFactorEnabled || !user.LockoutEnabled
+            || (user.LockoutEnd is DateTimeOffset until && until >= DateTimeOffset.UtcNow)
+            || !ValidClientAndDevice(registeredClientId,deviceLabel)) return null;
         var now = time.GetUtcNow();
         var session = new IdentitySession
         {
-            UserId = id.Value, ClientId = registeredClientId, DeviceLabel = deviceLabel?.Trim(),
+            UserId = user.Id, ClientId = registeredClientId, DeviceLabel = deviceLabel?.Trim(),
             CreatedAt = now, LastSeenAt = now, ExpiresAt = now.AddDays(IdentitySession.AbsoluteSessionDays)
         };
         db.IdentitySessions.Add(session);
         await db.SaveChangesAsync(ct);
-        return new(session.Id, session.ClientId, session.DeviceLabel, session.CreatedAt,
-            session.ExpiresAt, session.RevokedAt);
+        return new(session.Id, session.ClientId, session.DeviceLabel, session.CreatedAt, session.ExpiresAt, session.RevokedAt);
     }
 
     public Task<bool> IsActiveAsync(ClaimsPrincipal principal, Guid sessionId, string registeredClientId,

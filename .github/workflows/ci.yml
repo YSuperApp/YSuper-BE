@@ -47,6 +47,8 @@ jobs:
           dotnet run --project tests/IdentityServices/IdentityServices.csproj --configuration Release
       - name: Verify gated HTTPS OIDC discovery and encrypted Data Protection rotation
         run: dotnet run --project tests/IdentityRuntime/IdentityRuntime.csproj --configuration Release
+      - name: Verify registration and isolated mailbox challenge consumption
+        run: dotnet run --project tests/IdentityAccounts/IdentityAccounts.csproj --configuration Release
       - name: Publish tested migration SQL for manual review (no cloud apply)
         uses: actions/upload-artifact@v4
         with:

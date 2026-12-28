@@ -38,6 +38,10 @@ jobs:
       - run: bash scripts/verify-foundation.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Verify Identity schema, constraints and fixture runtime grants
+        run: bash scripts/verify-identity-schema.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - name: Publish tested migration SQL for manual review (no cloud apply)
         uses: actions/upload-artifact@v4
         with:

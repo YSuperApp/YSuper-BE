@@ -33,6 +33,13 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddIdentityFoundation();
 using var identityRuntime = IdentityRuntime.Load(builder.Configuration);
 identityRuntime?.Register(builder.Services);
+if (identityRuntime?.UserFlows is not null)
+{
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+    builder.Logging.AddFilter("Microsoft.AspNetCore.Authentication", LogLevel.Warning);
+    builder.Logging.AddFilter("OpenIddict", LogLevel.Warning);
+    builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
+}
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("postgresql", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
 builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
@@ -63,6 +70,7 @@ if (identityRuntime is not null)
     app.UseAuthentication();
     app.UseAuthorization();
 }
+identityRuntime?.MapUserFlows(app);
 app.MapControllers();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });

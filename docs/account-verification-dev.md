@@ -1,0 +1,9 @@
+# Account verification (Phase 02, isolated CI only)
+
+This module is intentionally not registered in the Render host. No email transport, public mailbox, endpoint, account, token or schema/grant change is included. The CI test registers an in-memory mailbox that strictly accepts synthetic example.invalid addresses and never logs secrets; PostgreSQL uses the isolated job database.
+
+Registration uses Identity password policy and hashing, normalized unique email, profile creation, and a non-confirmed account. A cryptographic 256-bit secret is delivered to the mailbox only after the account and challenge commit; store a purpose/account/email/security-stamp-bound SHA-256 digest only. Proof expires after 30 minutes, allows five failed attempts, requires knowledge of the registration password, and consumes verification atomically with the Identity account update. Duplicate registrations return the same accepted status without changing credentials or sending a new message. No session is created by verification. Conditional database updates and Identity optimistic concurrency guard replay and conflicting writes.
+
+Before public exposure: review timing and response equivalence, abuse/rate limits, resend with cooldown/invalidation, durable delivery/outbox and failure behavior, mailbox access isolation, password recovery with session/token revocation, email change policy, browser CSRF/no-store, log sanitization, actual OIDC session binding and HTTP tests. The CI fixture is not a cloud mailbox. An expired or undelivered registration cannot yet resend. No changes to Neon credentials, privileges or migration history.
+
+References: https://cheatsheetseries.owasp.org/cheatsheets/Email_Validation_and_Verification_Cheat_Sheet.html and https://learn.microsoft.com/en-us/aspnet/core/security/authentication/accconfirm .

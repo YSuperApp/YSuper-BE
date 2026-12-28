@@ -11,7 +11,8 @@ public static class AuthenticatedSubject
     public static Guid? Read(ClaimsPrincipal principal)
     {
         if (!principal.Identities.Any(identity => identity.IsAuthenticated)) return null;
-        var subjects = principal.FindAll(Claims.Subject).Select(x => x.Value).Distinct(StringComparer.Ordinal).ToArray();
+        var subjects = principal.Identities.Where(identity => identity.IsAuthenticated)
+            .SelectMany(identity => identity.FindAll(Claims.Subject)).Select(x => x.Value).Distinct(StringComparer.Ordinal).ToArray();
         return subjects.Length == 1 && Guid.TryParseExact(subjects[0], "D", out var id) && id != Guid.Empty
             ? id : null;
     }

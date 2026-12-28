@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using YSuper_BE.Modules.Users;
 using YSuper_BE.Data;
 
 namespace YSuper_BE.Modules.Identity;
@@ -21,6 +23,9 @@ public static class IdentityFoundation
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         }).AddRoles<IdentityRole<Guid>>()
           .AddEntityFrameworkStores<AppDbContext>();
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddScoped<ProfileService>();
+        services.AddScoped<SessionLifecycleService>();
         services.AddOpenIddict().AddCore(options => options.UseEntityFrameworkCore().UseDbContext<AppDbContext>());
         return services;
     }

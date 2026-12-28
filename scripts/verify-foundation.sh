@@ -42,7 +42,13 @@ version=$(python3 -c 'import json; print(json.load(open("dotnet-tools.json"))["t
 dotnet tool install dotnet-ef --version "$version" --tool-path "$work/tools"
 "$work/tools/dotnet-ef" migrations script --idempotent --no-build --configuration Release --output "$work/baseline.sql"
 test -s "$work/baseline.sql"
-# Authorization here is only for the isolated runner's localhost fixture.
+# Verify the exact generated script in this job's isolated service container,
+# not just EF database update. A second apply checks idempotency.
+[[ "${CI_POSTGRES_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ]] || { echo 'Missing CI PostgreSQL service container'; exit 1; }
+for attempt in 1 2; do
+  docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/baseline.sql"
+done
+# EF must recognize the SQL-applied migration and report no new changes.
 "$work/tools/dotnet-ef" database update --no-build --configuration Release
 expect_status /health/ready 200
 curl -fsS --max-time 10 -D "$work/allowed" -o /dev/null -H 'Origin: https://ysuper-ci.example.invalid' "$base/api/v1/info"
@@ -51,4 +57,11 @@ curl -fsS --max-time 10 -D "$work/denied" -o /dev/null -H 'Origin: https://untru
 if grep -Eiq '^access-control-allow-origin:' "$work/denied"; then echo 'Untrusted origin accepted'; exit 1; fi
 curl -fsS --max-time 10 -D "$work/preflight" -o /dev/null -X OPTIONS -H 'Origin: https://ysuper-ci.example.invalid' -H 'Access-Control-Request-Method: GET' "$base/api/v1/info"
 grep -Eiq '^access-control-allow-origin: https://ysuper-ci\.example\.invalid[[:space:]]*$' "$work/preflight"
-echo 'PASS: application info, live, unready before migration, ready after migration, permitted/denied CORS and preflight'
+# Publish only reviewed inputs, never connection strings, logs or fixture data.
+artifact=artifacts/migrations
+mkdir -p "$artifact"
+cp "$work/baseline.sql" "$artifact/baseline.sql"
+git rev-parse HEAD > "$artifact/source-commit.txt"
+printf '%s\n' "$version" > "$artifact/ef-tool-version.txt"
+(cd "$artifact" && sha256sum baseline.sql > SHA256SUMS)
+echo 'PASS: application info, live, unready before migration, idempotent SQL apply, ready after migration, permitted/denied CORS and preflight' 

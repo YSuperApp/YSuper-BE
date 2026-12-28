@@ -10,3 +10,7 @@ Owner approved DEV-only, no new cost. Do not change YMo or production.
 6. Rollback: previous compatible deployments, dedicated DEV data restore or reviewed forward migration fix; no destructive down migration or parent reset.
 
 Provisioning is blocked until provider access and existing resources/pricing are verified. The baseline CI tests only a localhost PostgreSQL fixture; it does not prove Neon/Render deployment.
+
+## Migration handoff (manual DEV apply only)
+
+The BE CI job generates an idempotent EF script, applies the exact SQL twice to the isolated PostgreSQL service, verifies EF readiness, then uploads only `baseline.sql`, `source-commit.txt`, `ef-tool-version.txt`, and `SHA256SUMS` as an ephemeral CI artifact. It does not connect to any cloud database. Before applying a cloud migration, inspect the SQL, verify its hash and DEV source SHA, confirm the Neon project/branch/direct endpoint/database and migration role, and obtain owner approval. The runtime role receives only necessary privileges (including read access to EF migration history); do not reuse a migration/admin credential at runtime.

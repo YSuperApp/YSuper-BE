@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -270,7 +271,10 @@ try
         && (await SendBearer(a1,HttpMethod.Get,"/api/v1/me",rotated.Access!)).StatusCode==HttpStatusCode.Unauthorized
         && (await Me(a2,pairA2.Access!)).Session==meA2.Session && (await Me(b,pairB.Access!)).Subject==users[1],
         "reuse invalidates grant/token chain; separate session/account unaffected");
-    Check(! (await Exchange(a1,code,verifier)).Success,"authorization code replay denied");
+    using var replayDevice=Client(); await Login(replayDevice,emailA,password);
+    var replayCode=ReadCode(await Authorize(replayDevice,challenge));
+    Check((await Exchange(replayDevice,replayCode,verifier)).Success && !(await Exchange(replayDevice,replayCode,verifier)).Success,
+        "first code exchange succeeds; independent authorization code replay denied");
     // Logout one, then logout-all on different sessions. Actual validated bearer required.
     using var a3=Client(); await Login(a3,emailA,password); var pairA3=await Issue(a3);
     Check((await SendBearer(a2,HttpMethod.Post,"/fixture/logout",pairA2.Access!)).StatusCode==HttpStatusCode.NoContent
@@ -362,8 +366,11 @@ Task<HttpResponseMessage> Authorize(HttpClient client,string? challenge,string r
     if(challenge is not null){parameters["code_challenge"]=challenge;parameters["code_challenge_method"]=method;}
     return client.GetAsync(QueryHelpers.AddQueryString("/connect/authorize",parameters));
 }
-static bool HasCode(HttpResponseMessage res) => res.Headers.Location is Uri uri && uri.IsAbsoluteUri &&
-    QueryHelpers.ParseQuery(uri.Query).ContainsKey("code");
+static bool HasCode(HttpResponseMessage res)
+{
+    Check((int)res.StatusCode<500,"authorization response is not a server failure");
+    return res.Headers.Location is Uri uri && uri.IsAbsoluteUri && QueryHelpers.ParseQuery(uri.Query).ContainsKey("code");
+}
 string ReadCode(HttpResponseMessage res)
 {
     var location=res.Headers.Location;
@@ -375,7 +382,11 @@ string ReadCode(HttpResponseMessage res)
 async Task<TokenPair> Token(HttpClient client,Dictionary<string,string> form)
 {
     using var res=await client.PostAsync("/connect/token",new FormUrlEncodedContent(form));
-    if(!res.IsSuccessStatusCode) return new(false,null,null,0);
+    if(!res.IsSuccessStatusCode)
+    {
+        Check(res.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized,"token rejection returns protocol 4xx, not server failure");
+        return new(false,null,null,0);
+    }
     using var json=JsonDocument.Parse(await res.Content.ReadAsStringAsync());
     var r=json.RootElement;
     return new(true,r.GetProperty("access_token").GetString(),

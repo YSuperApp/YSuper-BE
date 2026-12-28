@@ -10,6 +10,7 @@ artifacts/
 .local/
 .env
 .env.*
+!.env.example
 appsettings.Local.json
 appsettings.*.Local.json
 *.pfx
@@ -17,14 +18,8 @@ appsettings.*.Local.json
 *.pem
 *.key
 
-# Local documentation, tests and agent files
-docs/
-test/
-tests/
-__tests__/
+# Local test output and agent files
 TestResults/
-*.md
-*.mdx
 *.http
 .claude/
 .codex/

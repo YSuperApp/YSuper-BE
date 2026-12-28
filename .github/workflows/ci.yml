@@ -1,0 +1,43 @@
+name: BE CI
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev]
+permissions:
+  contents: read
+concurrency:
+  group: be-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ysuper_ci
+          POSTGRES_USER: ysuper_ci
+          POSTGRES_PASSWORD: fixture_only_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ysuper_ci -d ysuper_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore YSuper-BE.csproj --locked-mode
+      - run: dotnet build YSuper-BE.csproj --configuration Release --no-restore
+      - run: bash scripts/verify-foundation.sh
+      - run: docker build --tag ysuper-be-ci .
+      - name: Dependency report (review before release)
+        if: always()
+        run: dotnet list YSuper-BE.csproj package --vulnerable --include-transitive
+        continue-on-error: true

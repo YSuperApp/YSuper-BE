@@ -45,6 +45,8 @@ jobs:
       - name: Verify domain profile ownership and session lifecycle (isolated PG)
         run: |
           dotnet run --project tests/IdentityServices/IdentityServices.csproj --configuration Release
+      - name: Verify gated HTTPS OIDC discovery and encrypted Data Protection rotation
+        run: dotnet run --project tests/IdentityRuntime/IdentityRuntime.csproj --configuration Release
       - name: Publish tested migration SQL for manual review (no cloud apply)
         uses: actions/upload-artifact@v4
         with:

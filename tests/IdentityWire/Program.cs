@@ -200,7 +200,8 @@ app.MapPost("/connect/token", async (HttpContext http, AppDbContext db, SessionT
     if (bound is null) { await Reject(http,Errors.InvalidGrant); return; }
     // Hard session expiry is checked at issuance AND each use. Do not extend the original refresh lifetime.
     // A near-expiry access token is capped by remaining absolute session time.
-    var remaining=bound.ExpiresAt-DateTimeOffset.UtcNow;
+    // Allow for provider write/signing latency. The session DB check is still authoritative.
+    var remaining=bound.ExpiresAt-DateTimeOffset.UtcNow-TimeSpan.FromSeconds(2);
     if (remaining<=TimeSpan.Zero) { await Reject(http,Errors.InvalidGrant); return; }
     principal.SetAccessTokenLifetime(remaining<IdentityRuntime.AccessLifetime ? remaining : IdentityRuntime.AccessLifetime);
     principal.SetIdentityTokenLifetime(remaining<IdentityRuntime.AccessLifetime ? remaining : IdentityRuntime.AccessLifetime);
@@ -332,10 +333,17 @@ async Task<DateTimeOffset> RefreshExpiry(Guid sessionId)=>await With(async sp=>
     var manager=sp.GetRequiredService<IOpenIddictTokenManager>();
     var dates=new List<DateTimeOffset>();
     await foreach(var entry in manager.FindByAuthorizationIdAsync(s.AuthorizationId!))
-        if(await manager.HasTypeAsync(entry,TokenTypeHints.RefreshToken) && await manager.HasStatusAsync(entry,Statuses.Valid) &&
+    {
+        var type=await manager.GetTypeAsync(entry);
+        // OpenIddict storage uses the token type identifier in newer versions. Accept the explicitly
+        // named standardized refresh token type (and the older refresh_token storage representation).
+        if((type==TokenTypeHints.RefreshToken || type=="urn:ietf:params:oauth:token-type:refresh_token") &&
+            await manager.HasStatusAsync(entry,Statuses.Valid) &&
             await manager.GetExpirationDateAsync(entry) is DateTimeOffset expiration) dates.Add(expiration);
-    Check(dates.Count==1 && dates[0]<=s.ExpiresAt && s.ExpiresAt-s.CreatedAt==TimeSpan.FromDays(7),
-        "valid refresh expiry bounded by seven-day DB session");
+    }
+    Check(dates.Count==1,$"exactly one valid refresh entry (count={dates.Count})");
+    Check(s.ExpiresAt-s.CreatedAt==TimeSpan.FromDays(7),"absolute DB session lifetime seven days");
+    Check(dates[0]<=s.ExpiresAt,$"refresh expiry bounded by session (remaining gap ms={(s.ExpiresAt-dates[0]).TotalMilliseconds:F0})");
     return dates[0];
 });
 HttpClient Client()

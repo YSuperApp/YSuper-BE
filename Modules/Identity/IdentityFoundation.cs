@@ -26,7 +26,13 @@ public static class IdentityFoundation
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.AddScoped<ProfileService>();
         services.AddScoped<SessionLifecycleService>();
-        services.AddOpenIddict().AddCore(options => options.UseEntityFrameworkCore().UseDbContext<AppDbContext>());
+        // Revocation is stored in PostgreSQL. Do not reuse cached token/grant status after bulk revoke.
+        // Benchmark the additional queries before opening real auth traffic.
+        services.AddOpenIddict().AddCore(options =>
+        {
+            options.DisableEntityCaching();
+            options.UseEntityFrameworkCore().UseDbContext<AppDbContext>();
+        });
         return services;
     }
 }

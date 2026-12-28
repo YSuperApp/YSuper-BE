@@ -10,9 +10,9 @@ using YSuper_BE.Data;
 
 namespace YSuper_BE.Modules.Identity;
 
-// This milestone permits discovery only. No client is seeded, no grant can be issued,
-// and no account endpoints are registered. A separate reviewed change must implement
-// authenticated, CSRF-protected authorization and session/grant lifecycle before issuance.
+// Discovery remains default when enabled. An independent nested user-flow gate
+// requires a registered reviewed mailbox and explicit synthetic test/client settings.
+// No automatic provisioning or cloud activation.
 public sealed class IdentityRuntime : IDisposable
 {
     public const string Audience = "ysuper-api";
@@ -20,25 +20,32 @@ public sealed class IdentityRuntime : IDisposable
     public static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(7);
     public Uri Issuer { get; }
     public IReadOnlyList<IPAddress> TrustedProxies { get; }
+    public IdentityHttpOptions? UserFlows { get; }
     private readonly X509Certificate2[] signing;
     private readonly X509Certificate2[] encryption;
     private readonly X509Certificate2[] protection;
 
     private IdentityRuntime(Uri issuer, IPAddress[] proxies, X509Certificate2[] signing,
-        X509Certificate2[] encryption, X509Certificate2[] protection)
+        X509Certificate2[] encryption, X509Certificate2[] protection, IdentityHttpOptions? userFlows)
     {
         Issuer = issuer;
         TrustedProxies = proxies;
         this.signing = signing;
         this.encryption = encryption;
         this.protection = protection;
+        UserFlows = userFlows;
     }
 
     public static IdentityRuntime? Load(IConfiguration configuration)
     {
         var section = configuration.GetSection("IdentityServer");
         // Absence/false leaves the existing backend unaffected. Invalid configuration throws.
-        if (!section.GetValue<bool>("Enabled")) return null;
+        if (!section.GetValue<bool>("Enabled"))
+        {
+            if(section.GetValue<bool>("UserFlows:Enabled"))
+                throw new InvalidOperationException("User flows require enabled identity runtime.");
+            return null;
+        }
         var issuerText = section["Issuer"];
         if (!Uri.TryCreate(issuerText, UriKind.Absolute, out var issuer) ||
             issuer.Scheme != Uri.UriSchemeHttps || issuer.AbsolutePath != "/" ||
@@ -65,7 +72,7 @@ public sealed class IdentityRuntime : IDisposable
             if (loaded.Select(c => Convert.ToHexString(SHA256.HashData(c.GetPublicKey())))
                 .Distinct(StringComparer.Ordinal).Count() != loaded.Count)
                 throw new InvalidOperationException("IdentityServer certificate keys must be distinct across roles and versions.");
-            return new(issuer, proxies, sign, encrypt, protect);
+            return new(issuer, proxies, sign, encrypt, protect, IdentityHttpOptions.Load(configuration,issuer));
         }
         catch
         {
@@ -123,6 +130,7 @@ public sealed class IdentityRuntime : IDisposable
 
     public void Register(IServiceCollection services)
     {
+        if(UserFlows is not null) IdentityHttpHost.Register(services,UserFlows);
         services.AddAuthentication();
         services.AddAuthorization();
         services.AddDataProtection()
@@ -145,12 +153,14 @@ public sealed class IdentityRuntime : IDisposable
                     .SetAuthorizationCodeLifetime(TimeSpan.FromMinutes(2))
                     .SetRefreshTokenLifetime(RefreshLifetime)
                     .DisableSlidingRefreshTokenExpiration()
-                    .RegisterScopes("profile.read", "profile.write");
+                    .SetRefreshTokenReuseLeeway(TimeSpan.Zero)
+                    .RegisterScopes("profile.read", "profile.write", "admin.read");
                 foreach (var cert in signing) options.AddSigningCertificate(cert);
                 foreach (var cert in encryption) options.AddEncryptionCertificate(cert);
                 // Keep OpenIddict transport security, token storage and rolling refresh enabled.
-                // No passthrough or sign-in handlers in the discovery-only milestone.
-                options.UseAspNetCore();
+                // No passthrough or sign-in handlers unless the independent user-flow gate is enabled.
+                if(UserFlows is null) options.UseAspNetCore();
+                else options.UseAspNetCore().EnableAuthorizationEndpointPassthrough().EnableTokenEndpointPassthrough();
             })
             .AddValidation(options =>
             {
@@ -181,15 +191,17 @@ public sealed class IdentityRuntime : IDisposable
         app.Use(async (context, next) =>
         {
             // Gate the exact runtime prefix, before OpenIddict's authentication handler.
-            if (context.Request.Path.StartsWithSegments("/connect", StringComparison.OrdinalIgnoreCase))
+            if (UserFlows is null && IdentityHttpHost.IsFlowPath(context.Request.Path))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 context.Response.Headers.CacheControl = "no-store";
                 return;
             }
 
-            if (context.Request.Path.StartsWithSegments("/.well-known", StringComparison.OrdinalIgnoreCase))
+            if (IdentityHttpHost.IsFlowPath(context.Request.Path) ||
+                context.Request.Path.StartsWithSegments("/.well-known", StringComparison.OrdinalIgnoreCase))
             {
+                IdentityHttpHost.Boundary(context);
                 var host = context.Request.Host;
                 if (!context.Request.IsHttps || !string.Equals(host.Host, Issuer.IdnHost, StringComparison.OrdinalIgnoreCase) ||
                     (host.Port ?? 443) != Issuer.Port)
@@ -201,6 +213,11 @@ public sealed class IdentityRuntime : IDisposable
             }
             await next(context);
         });
+    }
+
+    public void MapUserFlows(WebApplication app)
+    {
+        if(UserFlows is not null) IdentityHttpHost.Map(app,UserFlows);
     }
 
     public void Dispose()

@@ -79,6 +79,7 @@ public static class IdentityHttpHost
         services.AddSingleton<LoginAttemptLimiter>();
         services.AddSingleton<LoginDeviceProof>();
         services.AddSingleton<ConsentProof>();
+        services.AddSingleton<WebSessionRevocationProof>();
         services.AddAntiforgery(o=>{
             o.HeaderName="X-CSRF-TOKEN"; o.Cookie.Name="__Host-ysuper-antiforgery";
             o.Cookie.Path="/"; o.Cookie.SecurePolicy=CookieSecurePolicy.Always;
@@ -300,6 +301,35 @@ public static class IdentityHttpHost
             audit.Record(SecurityEvent.ProfileRead,SecurityOutcome.Allowed);
             return Results.Ok(new{subject=bound.UserId,session=bound.SessionId,profile.DisplayName,profile.Version});
         }).RequireAuthorization(Bearer);
+        // Separate server-only capability; the public profile response remains unchanged.
+        app.MapGet("/api/v1/me/web-session",async (HttpContext http,AppDbContext db,SessionTokenBindingService binding,
+            IdentityAccessPolicy access,ProfileService profiles,WebSessionRevocationProof proof)=>{
+            var bound=await binding.ValidateAsync(http.User,settings.ClientId,true,http.RequestAborted);
+            if(bound is null || !await AllowedPrincipal(db,settings,http.User,http.RequestAborted))return Results.Unauthorized();
+            if(!await access.AllowsAsync(http.User,IdentityAccessPolicy.ReadProfile,http.RequestAborted))return Results.StatusCode(403);
+            var profile=await profiles.GetAsync(http.User,http.RequestAborted);
+            if(profile is null)return Results.Unauthorized();
+            var ticket=proof.Issue(http.User,bound);
+            return Results.Ok(new{subject=bound.UserId,session=bound.SessionId,sessionExpiresAt=bound.ExpiresAt.ToUnixTimeSeconds(),
+                revocationProof=ticket,profile.DisplayName,profile.Version});
+        }).RequireAuthorization(Bearer);
+        app.MapPost("/api/v1/me/revoke-web-session",async (HttpContext http,AppDbContext db,
+            SessionTokenBindingService binding,WebSessionRevocationProof proof,IdentitySecurityAudit audit)=>{
+            // An opaque, single-purpose logout proof is not a bearer/access token or login credential.
+            // Accept only the server-to-server authorization header, never query, cookies, or body.
+            var header=http.Request.Headers.Authorization;
+            const string prefix="YSuper-Session-Revoke ";
+            if(header.Count!=1 || header[0] is not string value || !value.StartsWith(prefix,StringComparison.Ordinal) ||
+                http.Request.QueryString.HasValue || http.Request.Headers.ContainsKey("Origin") ||
+                http.Request.Headers.ContainsKey("Cookie") || (http.Request.ContentLength??0)!=0 ||
+                http.Request.Headers.ContainsKey("Transfer-Encoding"))return Results.Unauthorized();
+            var principal=proof.Read(value[prefix.Length..]);
+            if(principal is null || !await AllowedPrincipal(db,settings,principal,http.RequestAborted))return Results.Unauthorized();
+            // The same account lock, stamp, session and authorization checks serialize refresh/logout.
+            var revoked=await binding.LogoutAsync(principal,false,http.RequestAborted);
+            audit.Record(SecurityEvent.Logout,revoked?SecurityOutcome.Allowed:SecurityOutcome.Rejected);
+            return revoked?Results.NoContent():Results.Unauthorized();
+        });
         app.MapPatch("/api/v1/me",async (HttpContext http,PatchProfile input,AppDbContext db,
             SessionTokenBindingService binding,ProfileService profiles,IdentityAccessPolicy access,IdentitySecurityAudit audit)=>{
             await using var tx=await db.Database.BeginTransactionAsync(http.RequestAborted);
@@ -386,3 +416,42 @@ public sealed class ConsentProof(IDataProtectionProvider provider)
     }
 }
 
+
+
+// Time-limited DP-protected exact family revocation proof. Never authenticates any other route.
+// No token payload, account identifiers or proof are logged. Purpose is isolated from all other DP data.
+public sealed class WebSessionRevocationProof(IDataProtectionProvider provider,IdentityHttpOptions settings)
+{
+    private ITimeLimitedDataProtector Protector=>provider.CreateProtector("YSuper.WebSession.Revoke.v1",
+        settings.Issuer.AbsoluteUri,settings.ClientId).ToTimeLimitedDataProtector();
+    private sealed record Payload(Guid UserId,Guid SessionId,string ClientId,string GrantId,string StampHash);
+    public string Issue(ClaimsPrincipal principal,BoundSession bound)
+    {
+        var stamp=principal.FindFirstValue(SessionTokenBindingService.StampClaim);
+        if(bound.ClientId!=settings.ClientId || string.IsNullOrEmpty(bound.AuthorizationId) || string.IsNullOrEmpty(stamp) ||
+            bound.ExpiresAt<=DateTimeOffset.UtcNow)throw new InvalidOperationException("Invalid web-session binding.");
+        return Protector.Protect(JsonSerializer.Serialize(new Payload(bound.UserId,bound.SessionId,
+            bound.ClientId,bound.AuthorizationId,stamp)),bound.ExpiresAt);
+    }
+    public ClaimsPrincipal? Read(string value)
+    {
+        if(value.Length is <32 or >4096 || value.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='-'&&c!='_'))return null;
+        try
+        {
+            var payload=JsonSerializer.Deserialize<Payload>(Protector.Unprotect(value));
+            if(payload is null || payload.UserId==Guid.Empty || payload.SessionId==Guid.Empty ||
+                payload.ClientId!=settings.ClientId || string.IsNullOrEmpty(payload.GrantId) ||
+                payload.GrantId.Length>128 || payload.StampHash is null || payload.StampHash.Length!=64)return null;
+            var identity=new ClaimsIdentity("ysuper-revocation-proof");
+            identity.AddClaim(new(Claims.Subject,payload.UserId.ToString("D")));
+            identity.AddClaim(new(SessionTokenBindingService.SessionClaim,payload.SessionId.ToString("D")));
+            identity.AddClaim(new(SessionTokenBindingService.ClientClaim,payload.ClientId));
+            identity.AddClaim(new(SessionTokenBindingService.StampClaim,payload.StampHash));
+            var principal=new ClaimsPrincipal(identity);principal.SetAuthorizationId(payload.GrantId);
+            return principal;
+        }
+        catch(CryptographicException){return null;}
+        catch(FormatException){return null;}
+        catch(JsonException){return null;}
+    }
+}

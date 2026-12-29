@@ -423,12 +423,54 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         var versionA=ja.RootElement.GetProperty("version").GetGuid();
         Check(subjectA!=subjectB && ja.RootElement.GetProperty("displayName").GetString()=="A" &&
             jb.RootElement.GetProperty("displayName").GetString()=="B","actual account isolation");
+        // Actual proof authenticates ONLY logout, remains valid through token rotation and cannot revoke the other account.
+        using var proofFamilyClient=CreateClient();
+        using(var proofLogin=await Post(proofFamilyClient,"identity/login",new{email=emailA,password}))
+            Check(proofLogin.StatusCode==HttpStatusCode.NoContent,"fresh independent proof family");
+        var proofFamily=await Issue(proofFamilyClient,false);
+        using var proofResponse=await SendBearer(proofFamilyClient,HttpMethod.Get,"api/v1/me/web-session",proofFamily.Access);
+        Check(proofResponse.StatusCode==HttpStatusCode.OK && proofResponse.Headers.CacheControl?.NoStore==true,
+            "server-only web-session capability and absolute provider deadline");
+        using var proofDoc=JsonDocument.Parse(await proofResponse.Content.ReadAsStringAsync());
+        var revokeProof=proofDoc.RootElement.GetProperty("revocationProof").GetString()!;
+        Check(revokeProof.Length is >32 and <=4096 && proofDoc.RootElement.GetProperty("subject").GetGuid()==subjectA &&
+            proofDoc.RootElement.GetProperty("sessionExpiresAt").GetInt64() <= DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds(),
+            "revocation proof binds exact subject and absolute session deadline");
+        using var proofClient=CreateClient();
+        using(var misuse=await SendBearer(proofClient,HttpMethod.Get,"api/v1/me",revokeProof))
+            Check(misuse.StatusCode==HttpStatusCode.Unauthorized,"revocation proof is not access token");
+        using(var tampered=new HttpRequestMessage(HttpMethod.Post,issuer+"api/v1/me/revoke-web-session"))
+        {
+            tampered.Headers.Authorization=new AuthenticationHeaderValue("YSuper-Session-Revoke",revokeProof+"x");
+            using var rejected=await proofClient.SendAsync(tampered);
+            Check(rejected.StatusCode==HttpStatusCode.Unauthorized,"tampered family revocation proof denied");
+        }
         using var overridePatch=await SendBearer(a,HttpMethod.Patch,"api/v1/me",tokenA.Access,new{displayName="X",version=versionA,userId=subjectB});
         Check(overridePatch.StatusCode==HttpStatusCode.BadRequest,"actual profile rejects owner override");
         using var patch=await SendBearer(a,HttpMethod.Patch,"api/v1/me",tokenA.Access,new{displayName="A changed",version=versionA});
         Check(patch.StatusCode==HttpStatusCode.OK,"actual scoped profile write");
         using var stale=await SendBearer(a,HttpMethod.Patch,"api/v1/me",tokenA.Access,new{displayName="Stale",version=versionA});
         Check(stale.StatusCode==HttpStatusCode.Conflict,"actual profile stale conflicts");
+        using(var refresh=await proofClient.PostAsync(issuer+"connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
+            ["grant_type"]="refresh_token",["client_id"]=clientId,["refresh_token"]=proofFamily.Refresh})))
+        {
+            Check(refresh.StatusCode==HttpStatusCode.OK,"actual refresh rotates before independent family revocation");
+            using var refreshed=JsonDocument.Parse(await refresh.Content.ReadAsStringAsync());
+            var newAccess=refreshed.RootElement.GetProperty("access_token").GetString()!;
+            var newRefresh=refreshed.RootElement.GetProperty("refresh_token").GetString()!;
+            Check(newRefresh!=proofFamily.Refresh,"actual refreshed token rotates");
+            using var revoke=new HttpRequestMessage(HttpMethod.Post,issuer+"api/v1/me/revoke-web-session");
+            revoke.Headers.Authorization=new AuthenticationHeaderValue("YSuper-Session-Revoke",revokeProof);
+            using var revoked=await proofClient.SendAsync(revoke);
+            Check(revoked.StatusCode==HttpStatusCode.NoContent,"family revoked without bearer access token after rotation");
+            Check((await SendBearer(proofClient,HttpMethod.Get,"api/v1/me",newAccess)).StatusCode==HttpStatusCode.Unauthorized &&
+                (await SendBearer(b,HttpMethod.Get,"api/v1/me",tokenB.Access)).StatusCode==HttpStatusCode.OK &&
+                (await SendBearer(a,HttpMethod.Get,"api/v1/me",tokenA.Access)).StatusCode==HttpStatusCode.OK,
+                "rotated family revoked; other account and sibling session unaffected");
+            using var replayRefresh=await proofClient.PostAsync(issuer+"connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
+                ["grant_type"]="refresh_token",["client_id"]=clientId,["refresh_token"]=newRefresh}));
+            Check(replayRefresh.StatusCode==HttpStatusCode.BadRequest,"revoked refresh cannot be redeemed");
+        }
         using var logout=await SendBearer(b,HttpMethod.Post,"api/v1/me/logout",tokenB.Access);
         Check(logout.StatusCode==HttpStatusCode.NoContent &&
             (await SendBearer(b,HttpMethod.Get,"api/v1/me",tokenB.Access)).StatusCode==HttpStatusCode.Unauthorized,

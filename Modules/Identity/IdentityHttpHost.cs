@@ -226,7 +226,10 @@ public static class IdentityHttpHost
             if(!await AllowedPrincipal(db,settings,auth.Principal,http.RequestAborted)){await Reject(http,Errors.AccessDenied);return;}
             if(HttpMethods.IsGet(http.Request.Method))
             {
-                if(await binding.ValidateAsync(auth.Principal,settings.ClientId,false,http.RequestAborted) is null)
+                var bound=await binding.ValidateAsync(auth.Principal,settings.ClientId,false,http.RequestAborted);
+                // A credential-created interaction session has exactly one grant. Browser re-entry
+                // after completion/failed exchange must explicitly authenticate again, never reuse it.
+                if(bound is null || (bound.AuthorizationId is not null && IdentityInteractionPage.WantsHtml(http)))
                 {
                     if(IdentityInteractionPage.WantsHtml(http))
                     {

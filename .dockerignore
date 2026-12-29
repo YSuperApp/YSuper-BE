@@ -6,6 +6,7 @@ obj
 **/obj
 artifacts
 tests
+tools
 test
 docs
 scripts

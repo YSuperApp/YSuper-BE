@@ -47,6 +47,21 @@ jobs:
           dotnet run --project tests/IdentityServices/IdentityServices.csproj --configuration Release
       - name: Verify gated HTTPS OIDC discovery and encrypted Data Protection rotation
         run: dotnet run --project tests/IdentityRuntime/IdentityRuntime.csproj --configuration Release
+      - name: Verify private CLI executable rejects redirected proof reveal
+        run: |
+          dotnet build tools/IdentityMailboxOperator/IdentityMailboxOperator.csproj --configuration Release
+          set +e
+          output=$(dotnet run --project tools/IdentityMailboxOperator/IdentityMailboxOperator.csproj --configuration Release --no-build -- claim 2>&1 </dev/null)
+          code=$?
+          set -e
+          test "$code" -eq 2
+          printf '%s' "$output" | grep -q 'outcome=denied-noninteractive'
+          echo 'PASS standalone CLI noninteractive proof denial'
+          git diff --exit-code -- packages.lock.json
+      - name: Verify separately approved candidate retention on disposable PostgreSQL
+        run: bash scripts/verify-mailbox-retention.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - name: Verify registration and isolated mailbox challenge consumption
         run: dotnet run --project tests/IdentityAccounts/IdentityAccounts.csproj --configuration Release
       - name: Verify isolated HTTPS OIDC wire session and grant lifecycle

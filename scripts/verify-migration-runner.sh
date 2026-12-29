@@ -40,11 +40,11 @@ if dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate-check; then
   echo "Unexpected preflight applied a pending migration"; exit 1
 fi
 docker exec -i "$CI_POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U ysuper_migration_ci -d ysuper_migration_ci <<'SQL'
-DO $ BEGIN
+DO $$ BEGIN
  IF to_regclass('public."ReleaseGateFixture"') IS NOT NULL OR
     EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='20990101000000_ReleaseGateFixture')
  THEN RAISE EXCEPTION 'Preflight unexpectedly mutated schema or history'; END IF;
-END $;
+END $$;
 SQL
 dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate
 dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate-check

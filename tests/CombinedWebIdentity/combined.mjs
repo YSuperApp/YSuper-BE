@@ -11,7 +11,6 @@ if(process.env.GITHUB_ACTIONS!=='true'||process.env.YSUPER_COMBINED_FIXTURE!=='i
   throw Error('Combined CI fixture only.');
 const fe=pathToFileURL(resolve(process.env.FIXTURE_FE_DIR)+sep);
 const {makeBff, FE_ORIGIN, ISSUER, CLIENT, CALLBACK, SCOPE}=await import(new URL('server/identity-bff.mjs',fe));
-const {createSessionVault}=await import(new URL('server/web-session-vault.mjs',fe));
 const pg=createRequire(new URL('package.json',fe))('pg');
 class FixtureCheck extends Error {}
 const check=(condition,label)=>{if(!condition)throw new FixtureCheck(label);};
@@ -21,10 +20,10 @@ check(ISSUER==='https://ysuper-be-dev.onrender.com/'&&FE_ORIGIN==='https://ysupe
 const ca=await readFile(process.env.FIXTURE_CA);
 const base={host:'127.0.0.1',port:5432,database:'ysuper_combined_ci',ssl:false,connectionTimeoutMillis:3000,query_timeout:5000};
 const admin=new pg.Pool({...base,user:'ysuper_ci',password:'fixture_only_password'});
-const pools=[0,1].map(()=>new pg.Pool({...base,user:'ysuper_web_bff',password:'bff_fixture_only_password'}));
 const env={YSUPER_BFF_ENABLED:'true',YSUPER_BFF_COOKIE_KEY:randomBytes(32).toString('base64url'),
-  YSUPER_BFF_VAULT_KEY:randomBytes(32).toString('base64url'),YSUPER_BFF_DB_PASSWORD:'fixture-injected-vault'};
-const vaults=pools.map(pool=>createSessionVault({pool,key:env.YSUPER_BFF_VAULT_KEY}));
+  YSUPER_BFF_SERVICE_KEY:process.env.FIXTURE_SERVICE_KEY};
+check(/^[A-Za-z0-9_-]{43}$/.test(env.YSUPER_BFF_SERVICE_KEY),'fixture service credential');
+const VAULT=ISSUER+'identity/web-vault/v1/';
 const SESSION='__Host-ysuper-web-session',BROWSER='__Host-ysuper-web-browser',TX='__Host-ysuper-oidc-tx';
 
 // Only the exact pinned https authority is accepted. Socket target is literal
@@ -70,7 +69,14 @@ const fetcher=async(url,opts)=>{
   if(url===ISSUER+'api/v1/me/revoke-web-session')revokeCalls++;
   return response;
 };
-const bffs=vaults.map(vault=>makeBff({env,vault,fetcher}));
+const vaultFetcher=async(url,opts)=>{
+  check(url.startsWith(VAULT)&&opts.method==='POST'&&opts.redirect==='error'&&opts.credentials==='omit'&&
+    new Headers(opts.headers).get('authorization')==='YSuper-Web-Bff '+env.YSUPER_BFF_SERVICE_KEY,'authenticated HTTPS vault transport');
+  const response=await wire(url,opts);
+  diagnostics.push(new URL(url).pathname+':'+response.status);
+  return response;
+};
+const bffs=[0,1].map(()=>makeBff({env,fetcher,vaultFetcher}));
 const readAuth=(bff,cookies='')=>bff.auth(new Request(FE_ORIGIN+'/api/auth',{headers: cookies?{cookie:cookies}:{}}));
 const post=(bff,action,cookies='',origin=FE_ORIGIN,header='1')=>bff.auth(new Request(FE_ORIGIN+'/api/auth?action='+action,
   {method:'POST',headers:{origin,'x-ysuper-bff':header,...(cookies?{cookie:cookies}:{})}}));
@@ -167,10 +173,27 @@ try{
   check(wrongTls,'wrong TLS name fails');
   check((await wire(ISSUER+'.well-known/openid-configuration')).ok,'canonical HTTPS CA/SAN accepted');
   stage='database boundaries';
-  for(const sql of ['SELECT * FROM public."AspNetUsers" LIMIT 0','DELETE FROM public."IdentityWebSessions" WHERE false',
-    'UPDATE public."IdentityWebSessions" SET expires_at=expires_at WHERE false','CREATE TABLE public.combined_forbidden (id int)']){
-    let denied=false;try{await pools[0].query(sql);}catch(e){denied=e.code==='42501';}check(denied,'BFF restricted role denied');
-  }
+  const grants=(await admin.query(`SELECT
+    has_table_privilege('ysuper_runtime','public."IdentityWebSessions"','SELECT') AS read_sessions,
+    has_table_privilege('ysuper_runtime','public."IdentityWebBrowsers"','SELECT') AS read_browsers,
+    has_column_privilege('ysuper_runtime','public."IdentityWebSessions"','ciphertext','UPDATE') AS write_cipher,
+    has_table_privilege('ysuper_runtime','public."IdentityWebSessions"','DELETE') AS delete_sessions,
+    has_table_privilege('ysuper_runtime','public."IdentityWebBrowsers"','DELETE') AS delete_browsers,
+    has_column_privilege('ysuper_runtime','public."IdentityWebSessions"','expires_at','UPDATE') AS rewrite_deadline,
+    has_schema_privilege('ysuper_runtime','public','CREATE') AS create_schema,
+    EXISTS(SELECT 1 FROM pg_roles WHERE rolname='ysuper_web_bff') AS frontend_role`)).rows[0];
+  check(grants.read_sessions&&grants.read_browsers&&grants.write_cipher&&!grants.delete_sessions&&!grants.delete_browsers&&
+    !grants.rewrite_deadline&&!grants.create_schema&&!grants.frontend_role,'runtime-only restricted vault grants');
+  const gateway=(headers={},path='status')=>wire(VAULT+path,{method:'POST',headers:{
+    'content-type':'application/json',...headers},body:JSON.stringify({browser:randomBytes(32).toString('base64url')})});
+  const authorized={authorization:'YSuper-Web-Bff '+env.YSUPER_BFF_SERVICE_KEY};
+  check((await gateway()).status===401,'missing service credential denied');
+  check((await gateway({authorization:'YSuper-Web-Bff '+randomBytes(32).toString('base64url')})).status===401,'wrong service credential denied');
+  check((await gateway({...authorized,origin:FE_ORIGIN})).status===400,'browser Origin denied');
+  check((await gateway({...authorized,cookie:'fixture=1'})).status===400,'browser Cookie denied');
+  check((await gateway(authorized,'status?fixture=1')).status===400,'query denied');
+  check((await json(await gateway(authorized))).status==='signed_out','authenticated gateway bounded response');
+  console.log('PASS runtime-only vault grants and authenticated HTTPS gateway boundary');
   check((await post(bffs[0],'start','','https://wrong.example.invalid')).status===400,'BFF cross-origin start denied');
   const a=await login(bffs[0],'combined-a@example.invalid',process.env.FIXTURE_PASSWORD_A,'Combined A',true);
   const b=await login(bffs[1],'combined-b@example.invalid',process.env.FIXTURE_PASSWORD_B,'Combined B',false);
@@ -218,5 +241,5 @@ try{
   console.error('Fixture HTTP status (paths only): '+diagnostics.slice(-12).join(', '));
   process.exitCode=1;
 }finally{
-  await Promise.all([...pools,admin].map(p=>p.end()));
+  await admin.end();
 }

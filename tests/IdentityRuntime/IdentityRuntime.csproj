@@ -8,5 +8,6 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../YSuper-BE.csproj" />
+    <ProjectReference Include="../../tools/IdentityMailboxOperator/IdentityMailboxOperator.csproj" />
   </ItemGroup>
 </Project>

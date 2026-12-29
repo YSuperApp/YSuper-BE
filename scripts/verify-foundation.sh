@@ -45,6 +45,9 @@ test -s "$work/baseline.sql"
 "$work/tools/dotnet-ef" migrations script 20261228082752_IdentityFoundation 20261229010000_IdentityMailboxOutbox --idempotent --no-build --configuration Release --output "$work/mailbox.sql"
 test -s "$work/mailbox.sql"
 sha256sum "$work/mailbox.sql"
+"$work/tools/dotnet-ef" migrations script 20261229010000_IdentityMailboxOutbox 20261229023000_IdentityWebSessionVault --idempotent --no-build --configuration Release --output "$work/web-session.sql"
+test -s "$work/web-session.sql"
+sha256sum "$work/web-session.sql"
 # Verify the exact generated script in this job's isolated service container,
 # not just EF database update. A second apply checks idempotency.
 [[ "${CI_POSTGRES_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ]] || { echo 'Missing CI PostgreSQL service container'; exit 1; }
@@ -54,6 +57,40 @@ expect_status /health/ready 503
 for attempt in 1 2; do
   docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/mailbox.sql"
 done
+expect_status /health/ready 503
+for attempt in 1 2; do
+  docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/web-session.sql"
+done
+expect_status /health/ready 200
+# Separate fixture role, grants and privilege check; never part of the generated migration.
+docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci <<'SQL'
+CREATE ROLE ysuper_web_bff LOGIN NOINHERIT;
+SQL
+docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < scripts/web-session-grants-dev.sql
+docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci <<'SQL'
+DO $verify$
+BEGIN
+ IF NOT has_table_privilege('ysuper_web_bff','public."IdentityWebSessions"','SELECT') OR
+    NOT has_table_privilege('ysuper_web_bff','public."IdentityWebBrowsers"','SELECT') OR
+    NOT has_column_privilege('ysuper_web_bff','public."IdentityWebSessions"','revocation_ciphertext','UPDATE') OR
+    NOT has_column_privilege('ysuper_web_bff','public."IdentityWebBrowsers"','session_digest','UPDATE') OR
+    has_column_privilege('ysuper_web_bff','public."IdentityWebSessions"','expires_at','UPDATE') OR
+    has_column_privilege('ysuper_web_bff','public."IdentityWebSessions"','created_at','INSERT') OR
+    has_table_privilege('ysuper_web_bff','public."IdentityWebSessions"','DELETE') OR
+    has_table_privilege('ysuper_web_bff','public."IdentityWebBrowsers"','DELETE') OR
+    EXISTS(SELECT 1 FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('IdentityWebSessions','IdentityWebBrowsers')
+      AND (has_any_column_privilege('ysuper_web_bff',format('%I.%I',schemaname,tablename),'SELECT,INSERT,UPDATE,REFERENCES')
+         OR has_table_privilege('ysuper_web_bff',format('%I.%I',schemaname,tablename),'DELETE,TRUNCATE,TRIGGER')))
+ THEN RAISE EXCEPTION 'Web vault grant scope mismatch'; END IF;
+END $verify$;
+DROP OWNED BY ysuper_web_bff;
+DROP ROLE ysuper_web_bff;
+SQL
+echo 'PASS incremental web-session migration idempotent twice; exact candidate role grants and existing-table denial'
+# SQL contains only schema/migration history and is safe to expose in the CI log for checksum review.
+echo 'BEGIN WEB SESSION MIGRATION SQL'
+cat "$work/web-session.sql"
+echo 'END WEB SESSION MIGRATION SQL'
 for attempt in 1 2; do
   docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/baseline.sql"
 done
@@ -71,7 +108,10 @@ artifact=artifacts/migrations
 mkdir -p "$artifact"
 cp "$work/baseline.sql" "$artifact/baseline.sql"
 cp "$work/mailbox.sql" "$artifact/mailbox.sql"
+cp "$work/web-session.sql" "$artifact/web-session.sql"
+cp scripts/web-session-grants-dev.sql "$artifact/web-session-grants-dev.sql"
 git rev-parse HEAD > "$artifact/source-commit.txt"
 printf '%s\n' "$version" > "$artifact/ef-tool-version.txt"
-(cd "$artifact" && sha256sum baseline.sql mailbox.sql > SHA256SUMS)
+(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql web-session-grants-dev.sql > SHA256SUMS)
 echo 'PASS: application info, live, unready before migration, idempotent SQL apply, ready after migration, permitted/denied CORS and preflight' 
+

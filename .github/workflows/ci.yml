@@ -38,6 +38,10 @@ jobs:
       - run: bash scripts/verify-foundation.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Verify isolated owner-only web identity seed tool
+        run: bash scripts/verify-web-seed.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - name: Verify Identity schema, constraints and fixture runtime grants
         run: bash scripts/verify-identity-schema.sh
         env:

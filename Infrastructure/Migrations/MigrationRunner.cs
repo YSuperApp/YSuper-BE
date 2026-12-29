@@ -15,7 +15,7 @@ public static class MigrationRunner
         "20261229010000_IdentityMailboxOutbox", "20261229023000_IdentityWebSessionVault"
     ];
 
-    public static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(bool checkOnly = false)
     {
         try
         {
@@ -80,6 +80,8 @@ public static class MigrationRunner
                 return Denied("migration-history-mismatch-or-unprovisioned-baseline");
             if (db.Database.HasPendingModelChanges()) return Denied("model-snapshot-drift");
             var pending = known.Skip(applied.Length).ToArray();
+            // Credential cutover preflight must never apply even an additive migration.
+            if (checkOnly && pending.Length != 0) return Denied("preflight-pending-migrations");
             foreach (var id in pending)
             {
                 var migration = assembly.CreateMigration(assembly.Migrations[id], db.Database.ProviderName!);

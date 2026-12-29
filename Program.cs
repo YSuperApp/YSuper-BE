@@ -5,9 +5,9 @@ using YSuper_BE.Health;
 using YSuper_BE.Infrastructure.Migrations;
 using YSuper_BE.Modules.Identity;
 
-if (args.Contains("--migrate", StringComparer.Ordinal))
+if (args.Contains("--migrate", StringComparer.Ordinal) || args.Contains("--migrate-check", StringComparer.Ordinal))
 {
-    Environment.ExitCode = args.Length == 1 ? await MigrationRunner.RunAsync() : 2;
+    Environment.ExitCode = args.Length == 1 ? await MigrationRunner.RunAsync(checkOnly: args[0] == "--migrate-check") : 2;
     return;
 }
 

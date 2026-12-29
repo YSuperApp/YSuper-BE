@@ -9,6 +9,7 @@ SQL
 docker exec -i "$CI_POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U ysuper_migration_ci -d ysuper_migration_ci < artifacts/migrations/reviewed-base.sql >/dev/null
 export YSUPER_MIGRATION_CONNECTION='Host=127.0.0.1;Port=5432;Database=ysuper_migration_ci;Username=ysuper_migration_ci;Password=fixture_migrator_only;SSL Mode=Disable'
 export YSUPER_MIGRATION_EXPECTED_HOST=127.0.0.1 YSUPER_MIGRATION_EXPECTED_DATABASE=ysuper_migration_ci YSUPER_MIGRATION_EXPECTED_ROLE=ysuper_migration_ci
+dotnet bin/Release/net10.0/YSuper-BE.dll --migrate-check
 dotnet bin/Release/net10.0/YSuper-BE.dll --migrate
 dotnet bin/Release/net10.0/YSuper-BE.dll --migrate
 # Wrong destination and wrong role must stop before connecting.
@@ -35,7 +36,18 @@ public sealed class ReleaseGateFixture : Migration
 CS
 dotnet restore "$tmp/YSuper-BE.csproj" --locked-mode
 dotnet build "$tmp/YSuper-BE.csproj" -c Release --no-restore
+if dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate-check; then
+  echo "Unexpected preflight applied a pending migration"; exit 1
+fi
+docker exec -i "$CI_POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U ysuper_migration_ci -d ysuper_migration_ci <<'SQL'
+DO $$ BEGIN
+ IF to_regclass('public."ReleaseGateFixture"') IS NOT NULL OR
+    EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='20990101000000_ReleaseGateFixture')
+ THEN RAISE EXCEPTION 'Preflight unexpectedly mutated schema or history'; END IF;
+END $$;
+SQL
 dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate
+dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate-check
 dotnet "$tmp/bin/Release/net10.0/YSuper-BE.dll" --migrate
 cat > "$tmp/Migrations/20990101000001_DestructiveGateFixture.cs" <<'CS'
 using Microsoft.EntityFrameworkCore.Infrastructure;

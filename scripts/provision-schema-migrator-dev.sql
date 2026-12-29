@@ -30,7 +30,7 @@ BEGIN
        OR has_schema_privilege('ysuper_runtime','public','CREATE')
        OR has_database_privilege('ysuper_runtime',current_database(),'CREATE')
     THEN RAISE EXCEPTION 'DEV target/owner/role preflight mismatch'; END IF;
-    IF (SELECT array_agg("MigrationId" ORDER BY "MigrationId") FROM public."__EFMigrationsHistory") IS DISTINCT FROM baseline
+    IF (SELECT array_agg("MigrationId"::text ORDER BY "MigrationId") FROM public."__EFMigrationsHistory") IS DISTINCT FROM baseline
     THEN RAISE EXCEPTION 'DEV baseline mismatch'; END IF;
     IF (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
          WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m','f')) <> cardinality(tables)+cardinality(sequences)
@@ -85,7 +85,7 @@ BEGIN
               WHERE n.nspname='public' AND c.relkind IN ('r','S') AND a.grantee<>c.relowner) x;
         IF before_acl IS DISTINCT FROM after_acl THEN RAISE EXCEPTION 'Non-owner grants changed'; END IF;
     END LOOP;
-    IF (SELECT array_agg("MigrationId" ORDER BY "MigrationId") FROM public."__EFMigrationsHistory") IS DISTINCT FROM baseline
+    IF (SELECT array_agg("MigrationId"::text ORDER BY "MigrationId") FROM public."__EFMigrationsHistory") IS DISTINCT FROM baseline
        OR has_schema_privilege('ysuper_runtime','public','CREATE')
        OR has_database_privilege('ysuper_runtime',current_database(),'CREATE')
        OR pg_has_role('ysuper_runtime',new_role,'MEMBER')

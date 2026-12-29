@@ -1,0 +1,40 @@
+"""Render-specific adapter. Migration itself is independent of the hosting service."""
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def main():
+    sha = os.environ.get("GITHUB_SHA", "")
+    if os.environ.get("GITHUB_EVENT_NAME") != "push" or os.environ.get("GITHUB_REF") != "refs/heads/dev" or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return 2
+    raw = os.environ.get("YSUPER_RENDER_DEV_DEPLOY_HOOK", "")
+    parts = urllib.parse.urlsplit(raw)
+    query = urllib.parse.parse_qs(parts.query, strict_parsing=True)
+    if (parts.scheme != "https" or parts.netloc != "api.render.com"
+        or parts.path != "/deploy/srv-dcp0q47lk1mc738f8njg"
+        or parts.fragment or set(query) != {"key"} or len(query["key"]) != 1
+        or not query["key"][0]):
+        return 2
+    url = urllib.parse.urlunsplit((parts.scheme,parts.netloc,parts.path,
+        urllib.parse.urlencode({"key":query["key"][0], "ref":sha}),""))
+    request = urllib.request.Request(url, data=b"", method="POST")
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
+        if response.status not in (200,202):
+            return 2
+    print("Render accepted exact commit deploy request; readiness/revision verification follows.")
+    return 0
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        # Do not print the potentially secret hook URL.
+        print("Render deploy request rejected or failed.", file=sys.stderr)
+        sys.exit(2)

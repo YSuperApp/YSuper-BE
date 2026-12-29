@@ -14,7 +14,7 @@ const string Callback = "https://ysuper-fe-dev.vercel.app/api/auth-callback";
 const string DevHost = "ep-flat-heart-brsjan71.c-6.ap-southeast-1.aws.neon.tech";
 const string Approval = "APPLY YSuperApp/YSuper/dev/ysuper Customer ysuper-web-dev";
 string[] prior = ["20261226022637_InitialCreate", "20261228082752_IdentityFoundation", "20261229010000_IdentityMailboxOutbox"];
-string[] complete = [..prior, "20261229023000_IdentityWebSessionVault"];
+string[] reviewedBaseline = [..prior, "20261229023000_IdentityWebSessionVault"];
 string[] permissions = [Permissions.Endpoints.Authorization, Permissions.Endpoints.Token,
     Permissions.GrantTypes.AuthorizationCode, Permissions.GrantTypes.RefreshToken, Permissions.ResponseTypes.Code,
     Permissions.Prefixes.Scope + IdentityAccessPolicy.ReadProfile];
@@ -66,6 +66,8 @@ try
     await db.Database.ExecuteSqlRawAsync("SET LOCAL statement_timeout = '15s'", ct);
     var identity = await db.Database.SqlQueryRaw<string>("SELECT current_database() || ':' || current_user AS \"Value\"").SingleAsync(ct);
     if (identity != (ci ? "ysuper_ci:ysuper_ci" : "ysuper:ysuper_migrator")) return Deny("target", 2);
+    var complete = db.Database.GetMigrations().ToArray();
+    if (!complete.Take(reviewedBaseline.Length).SequenceEqual(reviewedBaseline)) return Deny("migration-history", 2);
     var migrations = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
     if (!migrations.SequenceEqual(complete) && !(ci && migrations.SequenceEqual(prior))) return Deny("migration-history", 2);
     // Serialize cooperating seed executions. Serializable isolation, unique constraints and one transaction

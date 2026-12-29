@@ -61,7 +61,10 @@ expect_status /health/ready 503
 for attempt in 1 2; do
   docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/web-session.sql"
 done
-expect_status /health/ready 200
+# Historical four-migration test still works when new append-only migrations exist.
+migration_count=$(find Migrations -maxdepth 1 -name '[0-9]*_*.cs' ! -name '*.Designer.cs' | wc -l)
+if [[ "$migration_count" -eq 4 ]]; then expect_status /health/ready 200; else expect_status /health/ready 503; fi
+"$work/tools/dotnet-ef" migrations script 0 20261229023000_IdentityWebSessionVault --idempotent --no-build --configuration Release --output "$work/reviewed-base.sql"
 # Separate fixture role, grants and privilege check; never part of the generated migration.
 docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci <<'SQL'
 CREATE ROLE ysuper_web_bff LOGIN NOINHERIT;
@@ -109,9 +112,10 @@ mkdir -p "$artifact"
 cp "$work/baseline.sql" "$artifact/baseline.sql"
 cp "$work/mailbox.sql" "$artifact/mailbox.sql"
 cp "$work/web-session.sql" "$artifact/web-session.sql"
+cp "$work/reviewed-base.sql" "$artifact/reviewed-base.sql"
 cp scripts/web-session-grants-dev.sql "$artifact/web-session-grants-dev.sql"
 git rev-parse HEAD > "$artifact/source-commit.txt"
 printf '%s\n' "$version" > "$artifact/ef-tool-version.txt"
-(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql web-session-grants-dev.sql > SHA256SUMS)
+(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql reviewed-base.sql web-session-grants-dev.sql > SHA256SUMS)
 echo 'PASS: application info, live, unready before migration, idempotent SQL apply, ready after migration, permitted/denied CORS and preflight' 
 

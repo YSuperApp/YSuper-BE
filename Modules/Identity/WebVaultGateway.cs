@@ -76,7 +76,7 @@ public static class WebVaultGateway
             catch(BadHttpRequestException){return Results.StatusCode(400);}
             catch(OperationCanceledException) when(http.RequestAborted.IsCancellationRequested){return Results.StatusCode(503);}
             catch(Exception){return Results.StatusCode(503);} // never log SQL, ciphertext, raw exceptions or tokens
-        }).DisableCors();
+        }).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
     }
 }
 

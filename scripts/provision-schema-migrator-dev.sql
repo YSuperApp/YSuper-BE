@@ -48,7 +48,7 @@ BEGIN
     SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.relname,x.grantee,x.privilege,x.grantable),'[]') INTO before_acl
     FROM (SELECT c.relname, a.grantee, a.privilege_type privilege, a.is_grantable grantable
           FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-          CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,'{}'::aclitem[])) a
+          CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(c.relacl)>0 THEN c.relacl END) a
           WHERE n.nspname='public' AND c.relkind IN ('r','S') AND a.grantee<>c.relowner) x;
     IF NOT has_table_privilege('ysuper_runtime','public."DataProtectionKeys"','SELECT')
        OR NOT has_table_privilege('ysuper_runtime','public."DataProtectionKeys"','INSERT')
@@ -81,7 +81,7 @@ BEGIN
         SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.relname,x.grantee,x.privilege,x.grantable),'[]') INTO after_acl
         FROM (SELECT c.relname, a.grantee, a.privilege_type privilege, a.is_grantable grantable
               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-              CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,'{}'::aclitem[])) a
+              CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(c.relacl)>0 THEN c.relacl END) a
               WHERE n.nspname='public' AND c.relkind IN ('r','S') AND a.grantee<>c.relowner) x;
         IF before_acl IS DISTINCT FROM after_acl THEN RAISE EXCEPTION 'Non-owner grants changed'; END IF;
     END LOOP;

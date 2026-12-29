@@ -26,7 +26,9 @@ public static class MigrationRunner
             var role = Required("YSUPER_MIGRATION_EXPECTED_ROLE");
             var cs = new NpgsqlConnectionStringBuilder(secret);
             bool fixture = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
-                && host == "127.0.0.1" && database == "ysuper_migration_ci" && role == "ysuper_migration_ci";
+                && host == "127.0.0.1"
+                && ((database == "ysuper_migration_ci" && role == "ysuper_migration_ci")
+                    || (database == "ysuper" && role == "ysuper_schema_migrator"));
             if (cs.Host != host || cs.Database != database || cs.Username != role
                 || host.Contains(',') || host.Contains("-pooler", StringComparison.OrdinalIgnoreCase)
                 || (!fixture && cs.SslMode != SslMode.VerifyFull)

@@ -61,9 +61,11 @@ BEGIN
     GRANT CONNECT ON DATABASE ysuper TO ysuper_schema_migrator;
     GRANT USAGE, CREATE ON SCHEMA public TO ysuper_schema_migrator;
     -- The old DB owner can inherit the new ownership and restore it to itself. No reverse membership.
-    GRANT ysuper_schema_migrator TO ysuper_migrator WITH ADMIN TRUE, INHERIT TRUE, SET TRUE;
+    GRANT ysuper_schema_migrator TO ysuper_migrator WITH INHERIT TRUE, SET TRUE;
     IF NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.roleid=(SELECT oid FROM pg_roles WHERE rolname=new_role)
-        AND m.member=(SELECT oid FROM pg_roles WHERE rolname=old_role) AND m.admin_option AND m.inherit_option AND m.set_option)
+        AND m.member=(SELECT oid FROM pg_roles WHERE rolname=old_role) AND m.admin_option)
+       OR NOT pg_has_role(old_role,new_role,'USAGE')
+       OR NOT pg_has_role(old_role,new_role,'SET')
        OR EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=(SELECT oid FROM pg_roles WHERE rolname=new_role))
        OR EXISTS(SELECT 1 FROM pg_roles WHERE rolname=new_role AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
        OR has_database_privilege(new_role,current_database(),'CREATE')

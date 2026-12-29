@@ -72,6 +72,25 @@ jobs:
         run: dotnet run --project tests/IdentityAccounts/IdentityAccounts.csproj --configuration Release
       - name: Verify isolated HTTPS OIDC wire session and grant lifecycle
         run: dotnet run --project tests/IdentityWire/IdentityWire.csproj --configuration Release
+      - name: Checkout pinned public YSuper-FE for combined fixture
+        uses: actions/checkout@v4
+        with:
+          repository: YSuperApp/YSuper-FE
+          ref: eff308f61e5ec1273db4494572b360dc57fe7947
+          path: fixture-fe
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked pinned frontend outside backend build context
+        run: |
+          mv fixture-fe "$RUNNER_TEMP/ysuper-combined-fe"
+          npm ci --prefix "$RUNNER_TEMP/ysuper-combined-fe" --ignore-scripts --no-audit --no-fund
+      - name: Verify actual combined HTTPS OpenIddict and pinned Web BFF
+        run: bash scripts/verify-combined-web.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          FIXTURE_FE_DIR: ${{ runner.temp }}/ysuper-combined-fe
       - name: Publish tested migration SQL for manual review (no cloud apply)
         uses: actions/upload-artifact@v4
         with:

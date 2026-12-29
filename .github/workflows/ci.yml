@@ -35,6 +35,8 @@ jobs:
           global-json-file: global.json
       - run: dotnet restore YSuper-BE.csproj --locked-mode
       - run: dotnet build YSuper-BE.csproj --configuration Release --no-restore
+      - name: Verify modular architecture boundaries
+        run: node --test tests/architecture.test.mjs
       - run: bash scripts/verify-foundation.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

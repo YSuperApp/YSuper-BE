@@ -26,9 +26,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="tests/**/*.cs" />
-    <Content Remove="tests/**;docs/**;.local/**;.env;.env.*" />
-    <None Remove="tests/**;docs/**;.local/**;.env;.env.*" />
+    <Compile Remove="tests/**/*.cs;tools/**/*.cs" />
+    <Content Remove="tests/**;tools/**;docs/**;.local/**;.env;.env.*" />
+    <None Remove="tests/**;tools/**;docs/**;.local/**;.env;.env.*" />
   </ItemGroup>
 
 </Project>

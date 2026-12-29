@@ -76,10 +76,13 @@ public sealed class DevMailboxOperator(NpgsqlDataSource source, IDataProtectionP
         public required Guid? ChallengeId { get; init; }
         public required string? Secret { get; init; }
         public required DateTimeOffset ExpiresAt { get; init; }
+        public required DateTimeOffset LeaseUntil { get; init; }
         public override string ToString() => "Redacted mailbox lease";
     }
 
-    private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct)
+    private Task<NpgsqlConnection> OpenAsync(CancellationToken ct) => OpenOperatorAsync(source,ct);
+
+    private static async Task<NpgsqlConnection> OpenOperatorAsync(NpgsqlDataSource source,CancellationToken ct)
     {
         var conn = await source.OpenConnectionAsync(ct);
         try
@@ -92,16 +95,45 @@ public sealed class DevMailboxOperator(NpgsqlDataSource source, IDataProtectionP
         catch { await conn.DisposeAsync(); throw; }
     }
 
-    public async Task<int> ExpireAsync(CancellationToken ct = default)
+    public const int SweepBatchSize = 100;
+
+    public sealed record MailboxCounts(long Pending,long Leased,long Completed,long Expired,long RetentionEligible);
+
+    // Bounded, concurrency-safe scrub. Does not delete any rows or read/decrypt payloads.
+    public Task<int> ExpireAsync(CancellationToken ct = default) => SweepAsync(source,ct);
+
+    public static async Task<int> SweepAsync(NpgsqlDataSource source,CancellationToken ct = default)
     {
-        await using var conn = await OpenAsync(ct);
+        await using var conn = await OpenOperatorAsync(source,ct);
         await using var command = new NpgsqlCommand("""
-            UPDATE public."IdentityMailboxOutbox"
-            SET "State"=3, "Ciphertext"=NULL, "LeaseId"=NULL, "LeaseUntil"=NULL
-            WHERE "State" IN (0,1) AND ("ExpiresAt" <= clock_timestamp() OR
+            WITH expired AS (
+              SELECT "Id" FROM public."IdentityMailboxOutbox"
+              WHERE "State" IN (0,1) AND ("ExpiresAt" <= clock_timestamp() OR
                 ("Attempts" >= 5 AND ("State"=0 OR "LeaseUntil" <= clock_timestamp())))
+              ORDER BY "ExpiresAt","Id" LIMIT 100 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE public."IdentityMailboxOutbox" AS o
+            SET "State"=3, "Ciphertext"=NULL, "LeaseId"=NULL, "LeaseUntil"=NULL,
+                "AvailableAt"=clock_timestamp()
+            FROM expired WHERE o."Id"=expired."Id"
             """, conn);
         return await command.ExecuteNonQueryAsync(ct);
+    }
+
+    public static async Task<MailboxCounts> StatusAsync(NpgsqlDataSource source,CancellationToken ct = default)
+    {
+        await using var conn=await OpenOperatorAsync(source,ct);
+        await using var command=new NpgsqlCommand("""
+            SELECT count(*) FILTER (WHERE "State"=0), count(*) FILTER (WHERE "State"=1),
+                   count(*) FILTER (WHERE "State"=2), count(*) FILTER (WHERE "State"=3),
+                   count(*) FILTER (WHERE "State" IN (2,3) AND "Ciphertext" IS NULL AND
+                      "ExpiresAt" <= clock_timestamp()-interval '7 days' AND
+                      "AvailableAt" <= clock_timestamp()-interval '7 days')
+            FROM public."IdentityMailboxOutbox"
+            """,conn);
+        await using var reader=await command.ExecuteReaderAsync(ct);
+        if(!await reader.ReadAsync(ct)) throw new InvalidOperationException("Mailbox status unavailable.");
+        return new(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),reader.GetInt64(4));
     }
 
     public async Task<Lease?> ClaimAsync(CancellationToken ct = default)
@@ -122,25 +154,26 @@ public sealed class DevMailboxOperator(NpgsqlDataSource source, IDataProtectionP
             SET "State"=1, "Attempts"=o."Attempts"+1, "LeaseId"=@lease,
                 "LeaseUntil"=least(clock_timestamp()+interval '60 seconds',o."ExpiresAt")
             FROM candidate WHERE o."Id"=candidate."Id"
-            RETURNING o."Id",o."Ciphertext",o."ExpiresAt"
+            RETURNING o."Id",o."Ciphertext",o."ExpiresAt",o."LeaseUntil"
             """, conn);
         command.Parameters.AddWithValue("lease", lease);
         Guid id;
         string ciphertext;
-        DateTimeOffset expires;
+        DateTimeOffset expires, leaseUntil;
         await using (var reader = await command.ExecuteReaderAsync(ct))
         {
             if (!await reader.ReadAsync(ct)) return null;
             id = reader.GetGuid(0);
             ciphertext = reader.GetString(1);
             expires = reader.GetFieldValue<DateTimeOffset>(2);
+            leaseUntil = reader.GetFieldValue<DateTimeOffset>(3);
         }
         try
         {
             var payload = JsonSerializer.Deserialize<DurableDevMailbox.MailboxPayload>(
                 DurableDevMailbox.Protector(protection, id).Unprotect(ciphertext));
             // PG stores microseconds; compare to the encrypted expiration within one microsecond.
-            if (payload is null || payload.ExpiresAt <= DateTimeOffset.UtcNow ||
+            if (payload is null || payload.ExpiresAt <= DateTimeOffset.UtcNow || leaseUntil <= DateTimeOffset.UtcNow ||
                 Math.Abs((payload.ExpiresAt-expires).Ticks) > 10 ||
                 !testEmails.Contains(payload.Recipient, StringComparer.OrdinalIgnoreCase) ||
                 !payload.Recipient.EndsWith("@example.invalid", StringComparison.OrdinalIgnoreCase) ||
@@ -148,7 +181,7 @@ public sealed class DevMailboxOperator(NpgsqlDataSource source, IDataProtectionP
                     : payload.Kind != 3 || payload.ChallengeId is not null || payload.Secret is not null))
                 throw new CryptographicException();
             return new Lease { MessageId=id, LeaseId=lease, Recipient=payload.Recipient, Kind=payload.Kind,
-                ChallengeId=payload.ChallengeId, Secret=payload.Secret, ExpiresAt=expires };
+                ChallengeId=payload.ChallengeId, Secret=payload.Secret, ExpiresAt=expires, LeaseUntil=leaseUntil };
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {

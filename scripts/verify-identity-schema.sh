@@ -6,7 +6,7 @@ docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 -
 BEGIN;
 DO $$
 BEGIN
- IF current_database() <> 'ysuper_ci' OR (SELECT count(*) FROM "__EFMigrationsHistory") <> 4 THEN
+ IF current_database() <> 'ysuper_ci' OR (SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" IN ('20261226022637_InitialCreate','20261228082752_IdentityFoundation','20261229010000_IdentityMailboxOutbox','20261229023000_IdentityWebSessionVault')) <> 4 THEN
    RAISE EXCEPTION 'Wrong CI DB or migration history';
  END IF;
  IF to_regclass('public."IdentityWebSessions"') IS NULL OR

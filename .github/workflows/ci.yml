@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: be-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
     name: verify
@@ -38,6 +38,10 @@ jobs:
       - name: Verify modular architecture boundaries
         run: node --test tests/architecture.test.mjs
       - run: bash scripts/verify-foundation.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Verify real portable one-shot migration runner on disposable PostgreSQL
+        run: bash scripts/verify-migration-runner.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - name: Verify isolated owner-only web identity seed tool
@@ -101,7 +105,77 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - run: docker build --tag ysuper-be-ci .
+      - name: Package exact verified build for one-shot release
+        run: |
+          dotnet publish YSuper-BE.csproj --configuration Release --no-restore -o "$RUNNER_TEMP/ysuper-release"
+          mkdir -p "$RUNNER_TEMP/release-artifact"
+          printf '%s\n' "$(git rev-parse HEAD)" > "$RUNNER_TEMP/release-artifact/source-commit.txt"
+          tar -czf "$RUNNER_TEMP/release-artifact/backend.tar.gz" -C "$RUNNER_TEMP/ysuper-release" .
+          (cd "$RUNNER_TEMP/release-artifact" && sha256sum backend.tar.gz > SHA256SUMS)
+      - name: Publish exact portable release
+        uses: actions/upload-artifact@v4
+        with:
+          name: ysuper-backend-${{ github.sha }}
+          path: ${{ runner.temp }}/release-artifact/
+          if-no-files-found: error
+          retention-days: 7
       - name: Dependency report (review before release)
         if: always()
         run: dotnet list YSuper-BE.csproj package --vulnerable --include-transitive
         continue-on-error: true
+
+  # Disabled by default. Enable only after protected dev-release environment, scoped
+  # migration credential, exact DEV host, hook and Render Auto-Deploy OFF are confirmed.
+  release-dev:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.YSUPER_DEV_RELEASE_ENABLED == 'true'
+    needs: verify
+    name: release-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: dev-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: ysuper-backend-${{ github.sha }}
+          path: release-artifact
+      - name: Verify exact commit and payload
+        run: |
+          test "$(cat release-artifact/source-commit.txt)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/dev | cut -f1)" = "$GITHUB_SHA"
+          (cd release-artifact && sha256sum --check SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/verified-backend"
+          tar -xzf release-artifact/backend.tar.gz -C "$RUNNER_TEMP/verified-backend"
+      - name: One-shot migration (DEV only)
+        env:
+          YSUPER_MIGRATION_CONNECTION: ${{ secrets.YSUPER_DEV_MIGRATION_CONNECTION }}
+          YSUPER_MIGRATION_EXPECTED_HOST: ${{ vars.YSUPER_DEV_DIRECT_HOST }}
+          YSUPER_MIGRATION_EXPECTED_DATABASE: ysuper
+          YSUPER_MIGRATION_EXPECTED_ROLE: ysuper_migrator
+        run: dotnet "$RUNNER_TEMP/verified-backend/YSuper-BE.dll" --migrate
+      - name: Trigger exact Render DEV commit only after migration passes
+        env:
+          YSUPER_RENDER_DEV_DEPLOY_HOOK: ${{ secrets.YSUPER_RENDER_DEV_DEPLOY_HOOK }}
+        run: |
+          test "$(git ls-remote origin refs/heads/dev | cut -f1)" = "$GITHUB_SHA"
+          python scripts/render-release.py
+      - name: Verify exact live revision and readiness
+        run: |
+          for i in {1..60}; do
+            if curl -fsS --max-time 8 -D "$RUNNER_TEMP/revision" -o /dev/null https://ysuper-be-dev.onrender.com/health/ready &&
+              tr -d '\r' < "$RUNNER_TEMP/revision" | grep -Eiq "^X-YSuper-Revision: $GITHUB_SHA$"; then
+              curl -fsS --max-time 15 https://ysuper-be-dev.onrender.com/health/live
+              curl -fsS --max-time 15 https://ysuper-be-dev.onrender.com/api/v1/info
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'Exact revision not ready; do not claim deployment success.'
+          exit 1

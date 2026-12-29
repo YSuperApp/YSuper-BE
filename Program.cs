@@ -2,7 +2,14 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using YSuper_BE.Data;
 using YSuper_BE.Health;
+using YSuper_BE.Infrastructure.Migrations;
 using YSuper_BE.Modules.Identity;
+
+if (args.Contains("--migrate", StringComparer.Ordinal))
+{
+    Environment.ExitCode = args.Length == 1 ? await MigrationRunner.RunAsync() : 2;
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -72,6 +79,15 @@ if (identityRuntime is not null)
 }
 identityRuntime?.MapUserFlows(app);
 app.MapControllers();
+var revision = Environment.GetEnvironmentVariable("RENDER_GIT_COMMIT") ??
+    Environment.GetEnvironmentVariable("YSUPER_RELEASE_SHA");
+if (revision is { Length: 40 } && revision.All(Uri.IsHexDigit))
+    app.Use(async (ctx, next) =>
+    {
+        if (ctx.Request.Path == "/health/ready")
+            ctx.Response.Headers["X-YSuper-Revision"] = revision;
+        await next(ctx);
+    });
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") });
 

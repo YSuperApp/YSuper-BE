@@ -21,12 +21,13 @@ public sealed class IdentityRuntime : IDisposable
     public Uri Issuer { get; }
     public IReadOnlyList<IPAddress> TrustedProxies { get; }
     public IdentityHttpOptions? UserFlows { get; }
+    public WebVaultGatewayOptions? WebVault { get; }
     private readonly X509Certificate2[] signing;
     private readonly X509Certificate2[] encryption;
     private readonly X509Certificate2[] protection;
 
     private IdentityRuntime(Uri issuer, IPAddress[] proxies, X509Certificate2[] signing,
-        X509Certificate2[] encryption, X509Certificate2[] protection, IdentityHttpOptions? userFlows)
+        X509Certificate2[] encryption, X509Certificate2[] protection, IdentityHttpOptions? userFlows,WebVaultGatewayOptions? webVault)
     {
         Issuer = issuer;
         TrustedProxies = proxies;
@@ -34,6 +35,7 @@ public sealed class IdentityRuntime : IDisposable
         this.encryption = encryption;
         this.protection = protection;
         UserFlows = userFlows;
+        WebVault = webVault;
     }
 
     public static IdentityRuntime? Load(IConfiguration configuration)
@@ -42,7 +44,7 @@ public sealed class IdentityRuntime : IDisposable
         // Absence/false leaves the existing backend unaffected. Invalid configuration throws.
         if (!section.GetValue<bool>("Enabled"))
         {
-            if(section.GetValue<bool>("UserFlows:Enabled"))
+            if(section.GetValue<bool>("UserFlows:Enabled")||section.GetValue<bool>("UserFlows:WebVault:Enabled"))
                 throw new InvalidOperationException("User flows require enabled identity runtime.");
             return null;
         }
@@ -72,7 +74,8 @@ public sealed class IdentityRuntime : IDisposable
             if (loaded.Select(c => Convert.ToHexString(SHA256.HashData(c.GetPublicKey())))
                 .Distinct(StringComparer.Ordinal).Count() != loaded.Count)
                 throw new InvalidOperationException("IdentityServer certificate keys must be distinct across roles and versions.");
-            return new(issuer, proxies, sign, encrypt, protect, IdentityHttpOptions.Load(configuration,issuer));
+            var flows=IdentityHttpOptions.Load(configuration,issuer);
+            return new(issuer, proxies, sign, encrypt, protect, flows, WebVaultGatewayOptions.Load(configuration,flows));
         }
         catch
         {
@@ -223,10 +226,12 @@ public sealed class IdentityRuntime : IDisposable
     public void MapUserFlows(WebApplication app)
     {
         if(UserFlows is not null) IdentityHttpHost.Map(app,UserFlows);
+        if(WebVault is not null) WebVaultGateway.Map(app,WebVault);
     }
 
     public void Dispose()
     {
+        WebVault?.Dispose();
         foreach (var certificate in signing.Concat(encryption).Concat(protection)) certificate.Dispose();
     }
 }

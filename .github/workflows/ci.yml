@@ -76,7 +76,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: YSuperApp/YSuper-FE
-          ref: eff308f61e5ec1273db4494572b360dc57fe7947
+          ref: 108012b4ca64c884b10e79e592b2acefba515f11
           path: fixture-fe
           persist-credentials: false
       - uses: actions/setup-node@v4

@@ -144,6 +144,8 @@ public static class IdentityHttpHost
     }
     public static void Map(WebApplication app,IdentityHttpOptions settings)
     {
+        app.MapGet("/identity/interaction.js",IdentityInteractionPage.Script);
+        app.MapGet("/identity/interaction.css",IdentityInteractionPage.Style);
         app.MapGet("/identity/csrf",(HttpContext http,IAntiforgery anti,LoginDeviceProof devices)=>{
             if(devices.Read(http.Request.Cookies[Device]) is null)
                 http.Response.Cookies.Append(Device,devices.Issue(),new CookieOptions{
@@ -213,22 +215,51 @@ public static class IdentityHttpHost
                 !oidc.GetScopes().Contains(Scopes.OpenId))
             {await Reject(http,Errors.InvalidRequest);return;}
             var auth=await http.AuthenticateAsync(Cookie);
-            if(!auth.Succeeded || auth.Principal is null){http.Response.StatusCode=401;return;}
+            if(!auth.Succeeded || auth.Principal is null)
+            {
+                if(HttpMethods.IsGet(http.Request.Method) && IdentityInteractionPage.WantsHtml(http))
+                    await IdentityInteractionPage.Login(http).ExecuteAsync(http);
+                else http.Response.StatusCode=401;
+                return;
+            }
             http.User=auth.Principal;
             if(!await AllowedPrincipal(db,settings,auth.Principal,http.RequestAborted)){await Reject(http,Errors.AccessDenied);return;}
             if(HttpMethods.IsGet(http.Request.Method))
             {
-                if(await binding.ValidateAsync(auth.Principal,settings.ClientId,false,http.RequestAborted) is null ||
-                   !await access.CanIssueAsync(auth.Principal,oidc.GetScopes(),http.RequestAborted))
+                if(await binding.ValidateAsync(auth.Principal,settings.ClientId,false,http.RequestAborted) is null)
+                {
+                    if(IdentityInteractionPage.WantsHtml(http))
+                    {
+                        await http.SignOutAsync(Cookie);
+                        await IdentityInteractionPage.Login(http).ExecuteAsync(http);
+                    }
+                    else await Reject(http,Errors.AccessDenied);
+                    return;
+                }
+                if(!await access.CanIssueAsync(auth.Principal,oidc.GetScopes(),http.RequestAborted))
                 {await Reject(http,Errors.AccessDenied);return;}
-                // Return explicit consent data; first-party actual browser consent UI is a subsequent release gate.
-                await Results.Ok(new{csrf=anti.GetAndStoreTokens(http).RequestToken,
-                    consent=consent.Issue(oidc,auth.Principal),client=settings.ClientId,
-                    scopes=oidc.GetScopes()}).ExecuteAsync(http);return;
+                var csrf=anti.GetAndStoreTokens(http).RequestToken;
+                var proof=consent.Issue(oidc,auth.Principal);
+                if(IdentityInteractionPage.WantsHtml(http))
+                    await IdentityInteractionPage.Consent(http,oidc,csrf!,proof).ExecuteAsync(http);
+                else await Results.Ok(new{csrf,consent=proof,client=settings.ClientId,
+                    scopes=oidc.GetScopes()}).ExecuteAsync(http);
+                return;
             }
-            if(!SameOrigin(http,settings) || !await anti.IsRequestValidAsync(http) ||
-                !consent.Matches(http.Request.Headers["X-YSUPER-CONSENT"].ToString(),oidc,auth.Principal))
+            if(!SameOrigin(http,settings) || !await anti.IsRequestValidAsync(http) || !http.Request.HasFormContentType)
             {audit.Record(SecurityEvent.Consent,SecurityOutcome.Invalid);await Reject(http,Errors.InvalidRequest);return;}
+            var form=await http.Request.ReadFormAsync(http.RequestAborted);
+            var header=http.Request.Headers["X-YSUPER-CONSENT"];
+            var formProof=form[IdentityInteractionPage.ProofField];
+            var decision=form[IdentityInteractionPage.DecisionField];
+            // Existing JSON/API clients use one header; browser uses one form proof + explicit choice.
+            var native=header.Count==0 && formProof.Count==1 && decision.Count==1 &&
+                (decision[0]=="approve" || decision[0]=="deny");
+            var api=header.Count==1 && formProof.Count==0 && decision.Count==0;
+            if((!native&&!api) || !consent.Matches(native?formProof[0]:header[0],oidc,auth.Principal))
+            {audit.Record(SecurityEvent.Consent,SecurityOutcome.Invalid);await Reject(http,Errors.InvalidRequest);return;}
+            if(native && decision[0]=="deny")
+            {audit.Record(SecurityEvent.Consent,SecurityOutcome.Rejected);await Reject(http,Errors.AccessDenied);return;}
             await using var tx=await db.Database.BeginTransactionAsync(http.RequestAborted);
             if(await binding.LockAndValidateAsync(auth.Principal,settings.ClientId,false,http.RequestAborted) is null ||
                 !await access.CanIssueAsync(auth.Principal,oidc.GetScopes(),http.RequestAborted))
@@ -351,3 +382,4 @@ public sealed class ConsentProof(IDataProtectionProvider provider)
         catch(FormatException){return false;}
     }
 }
+

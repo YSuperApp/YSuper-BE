@@ -396,10 +396,21 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         }
         var tokenA=await Issue(a,true);
         var tokenB=await Issue(b,false);
-        var web=await Issue(a,true,true);
-        using(var webProfile=await SendBearer(a,HttpMethod.Get,"api/v1/me",web.Access))
+        using(var reentry=new HttpRequestMessage(HttpMethod.Get,browserUrl))
+        {
+            reentry.Headers.Accept.ParseAdd("text/html");
+            using var loginAgain=await a.SendAsync(reentry);
+            Check(loginAgain.StatusCode==HttpStatusCode.OK &&
+                (await loginAgain.Content.ReadAsStringAsync()).Contains("identity/interaction.js"),
+                "browser reentry of a previously bound session requires fresh authentication");
+        }
+        using var webClient=CreateClient();
+        using(var webLogin=await Post(webClient,"identity/login",new{email=emailA,password}))
+            Check(webLogin.StatusCode==HttpStatusCode.NoContent,"fresh browser login creates separate interaction");
+        var web=await Issue(webClient,true,true);
+        using(var webProfile=await SendBearer(webClient,HttpMethod.Get,"api/v1/me",web.Access))
             Check(webProfile.StatusCode==HttpStatusCode.OK,"browser read-only client obtains actual profile");
-        using(var webPatch=await SendBearer(a,HttpMethod.Patch,"api/v1/me",web.Access,new{displayName="Forbidden",version=Guid.NewGuid()}))
+        using(var webPatch=await SendBearer(webClient,HttpMethod.Patch,"api/v1/me",web.Access,new{displayName="Forbidden",version=Guid.NewGuid()}))
             Check(webPatch.StatusCode==HttpStatusCode.Forbidden,"browser read-only grant denies profile write");
         using var viewA=await SendBearer(a,HttpMethod.Get,"api/v1/me",tokenA.Access);
         using var viewB=await SendBearer(b,HttpMethod.Get,"api/v1/me",tokenB.Access);

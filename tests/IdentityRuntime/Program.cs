@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
 using OpenIddict.Abstractions;
@@ -262,6 +263,26 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         var password=Convert.ToHexString(RandomNumberGenerator.GetBytes(24))+"Aa1!";
         var newPassword=Convert.ToHexString(RandomNumberGenerator.GetBytes(24))+"Bb2!";
         Check((await guest.GetAsync(issuer+"api/v1/me")).StatusCode==HttpStatusCode.Unauthorized,"actual host denies anonymous profile");
+        // The browser entry shows a credential form only after OpenIddict has accepted the request.
+        // No arbitrary redirects or unvalidated client HTML.
+        var browserUrl=QueryHelpers.AddQueryString(issuer+"connect/authorize",new Dictionary<string,string?> {
+            ["client_id"]=clientId,["redirect_uri"]=callback,["response_type"]="code",["response_mode"]="query",
+            ["scope"]="openid profile.read",["state"]="browser-state",["nonce"]="browser-nonce",
+            ["code_challenge"]=WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32)),["code_challenge_method"]="S256"});
+        using(var request=new HttpRequestMessage(HttpMethod.Get,browserUrl))
+        {
+            request.Headers.Accept.ParseAdd("text/html");
+            using var login=await guest.SendAsync(request);
+            var html=await login.Content.ReadAsStringAsync();
+            Check(login.StatusCode==HttpStatusCode.OK && login.Content.Headers.ContentType?.MediaType=="text/html" &&
+                login.Headers.CacheControl?.NoStore==true && login.Headers.Contains("Content-Security-Policy") &&
+                html.Contains("id=\"login\"") && html.Contains("/identity/interaction.js") && !html.Contains("browser-state"),
+                "actual browser anonymous login page, no request secrets and strict CSP");
+        }
+        using(var script=await guest.GetAsync(issuer+"identity/interaction.js"))
+            Check(script.StatusCode==HttpStatusCode.OK &&
+                (await script.Content.ReadAsStringAsync()).Contains("X-CSRF-TOKEN"),"same-origin login script fetches CSRF");
+
         using(var csrfLess=await guest.PostAsJsonAsync(issuer+"identity/register",new {email=emailA,password,displayName="A"}))
             Check(csrfLess.StatusCode==HttpStatusCode.BadRequest,"actual registration missing CSRF/origin denied");
         using(var foreign=await Post(guest,"identity/register",new {email="outside@example.invalid",password,displayName="X"}))
@@ -375,6 +396,22 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         }
         var tokenA=await Issue(a,true);
         var tokenB=await Issue(b,false);
+        using(var reentry=new HttpRequestMessage(HttpMethod.Get,browserUrl))
+        {
+            reentry.Headers.Accept.ParseAdd("text/html");
+            using var loginAgain=await a.SendAsync(reentry);
+            Check(loginAgain.StatusCode==HttpStatusCode.OK &&
+                (await loginAgain.Content.ReadAsStringAsync()).Contains("identity/interaction.js"),
+                "browser reentry of a previously bound session requires fresh authentication");
+        }
+        using var webClient=CreateClient();
+        using(var webLogin=await Post(webClient,"identity/login",new{email=emailA,password}))
+            Check(webLogin.StatusCode==HttpStatusCode.NoContent,"fresh browser login creates separate interaction");
+        var web=await Issue(webClient,true,true);
+        using(var webProfile=await SendBearer(webClient,HttpMethod.Get,"api/v1/me",web.Access))
+            Check(webProfile.StatusCode==HttpStatusCode.OK,"browser read-only client obtains actual profile");
+        using(var webPatch=await SendBearer(webClient,HttpMethod.Patch,"api/v1/me",web.Access,new{displayName="Forbidden",version=Guid.NewGuid()}))
+            Check(webPatch.StatusCode==HttpStatusCode.Forbidden,"browser read-only grant denies profile write");
         using var viewA=await SendBearer(a,HttpMethod.Get,"api/v1/me",tokenA.Access);
         using var viewB=await SendBearer(b,HttpMethod.Get,"api/v1/me",tokenB.Access);
         Check(viewA.StatusCode==HttpStatusCode.OK && viewB.StatusCode==HttpStatusCode.OK &&
@@ -499,13 +536,13 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         req.Headers.Add("X-CSRF-TOKEN",meta.RootElement.GetProperty("csrf").GetString());
         return await http.SendAsync(req);
     }
-    async Task<(string Access,string Refresh)> Issue(HttpClient client,bool negative)
+    async Task<(string Access,string Refresh)> Issue(HttpClient client,bool negative,bool readOnly=false)
     {
         var verifier=WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(48));
         var challenge=WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var form=new Dictionary<string,string>{
             ["client_id"]=clientId,["redirect_uri"]=callback,["response_type"]="code",
-            ["scope"]="openid offline_access profile.read profile.write",["state"]="actual-state",["nonce"]="actual-nonce",
+            ["scope"]=readOnly?"openid profile.read":"openid offline_access profile.read profile.write",["state"]="actual-state",["nonce"]="actual-nonce",
             ["code_challenge"]=challenge,["code_challenge_method"]="S256"};
         using var get=await client.GetAsync(QueryHelpers.AddQueryString(issuer+"connect/authorize",form.ToDictionary(x=>x.Key,x=>(string?)x.Value)));
         Check(get.StatusCode==HttpStatusCode.OK && get.Headers.Location is null,"actual authorize GET is read-only");
@@ -528,7 +565,40 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
             using var substituted=await Consent(altered,proof);
             Check(!HasCode(substituted),"actual consent altered state denied");
         }
-        using var consent=await Consent(form,proof);
+        async Task<HttpResponseMessage> BrowserConsent()
+        {
+            var url=QueryHelpers.AddQueryString(issuer+"connect/authorize",form.ToDictionary(x=>x.Key,x=>(string?)x.Value));
+            using var request=new HttpRequestMessage(HttpMethod.Get,url);
+            request.Headers.Accept.ParseAdd("text/html");
+            using var response=await client.SendAsync(request);
+            var html=await response.Content.ReadAsStringAsync();
+            Check(response.StatusCode==HttpStatusCode.OK && response.Content.Headers.ContentType?.MediaType=="text/html" &&
+                response.Headers.CacheControl?.NoStore==true && response.Headers.Contains("Content-Security-Policy") &&
+                !html.Contains("<script") && html.Contains("value=\"approve\"") && html.Contains("value=\"deny\""),
+                "actual authenticated consent HTML protected by CSP, no inline JS, explicit approve/deny");
+            var fields=Regex.Matches(html,"""<input type="hidden" name="([^"]+)" value="([^"]*)">""")
+                .Cast<Match>().ToDictionary(m=>WebUtility.HtmlDecode(m.Groups[1].Value),m=>WebUtility.HtmlDecode(m.Groups[2].Value));
+            Check(form.All(x=>fields.GetValueOrDefault(x.Key)==x.Value) &&
+                fields.ContainsKey("__RequestVerificationToken") && fields.ContainsKey(IdentityInteractionPage.ProofField),
+                "browser HTML carries exact OIDC parameters with form CSRF and protected consent");
+            async Task<HttpResponseMessage> Submit(Dictionary<string,string> values,string origin)
+            {
+                using var post=new HttpRequestMessage(HttpMethod.Post,issuer+"connect/authorize"){Content=new FormUrlEncodedContent(values)};
+                post.Headers.Add("Origin",origin);return await client.SendAsync(post);
+            }
+            fields[IdentityInteractionPage.DecisionField]="approve";
+            using(var foreign=await Submit(fields,"https://untrusted.example.invalid"))
+                Check(!HasCode(foreign),"browser cross-origin consent rejected");
+            var changed=new Dictionary<string,string>(fields){["nonce"]="changed-nonce"};
+            using(var wrong=await Submit(changed,issuer.TrimEnd('/')))
+                Check(!HasCode(wrong),"browser altered nonce rejected");
+            var denied=new Dictionary<string,string>(fields){[IdentityInteractionPage.DecisionField]="deny"};
+            using(var deny=await Submit(denied,issuer.TrimEnd('/')))
+                Check(!HasCode(deny) && deny.Headers.Location is Uri redirect &&
+                    QueryHelpers.ParseQuery(redirect.Query)["error"]=="access_denied","browser explicit denial returns no code");
+            return await Submit(fields,issuer.TrimEnd('/'));
+        }
+        using var consent=negative?await BrowserConsent():await Consent(form,proof);
         Check(HasCode(consent),"actual consent bound to exact request issues code");
         var code=QueryHelpers.ParseQuery(consent.Headers.Location!.Query)["code"].ToString();
         using var response=await client.PostAsync(issuer+"connect/token",new FormUrlEncodedContent(new Dictionary<string,string>{
@@ -537,7 +607,27 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         Check(response.StatusCode==HttpStatusCode.OK,"actual token endpoint exchanges code");
         using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Check(json.RootElement.GetProperty("expires_in").GetInt32() is >0 and <=900,"actual access token <=15 minutes");
-        return(json.RootElement.GetProperty("access_token").GetString()!,json.RootElement.GetProperty("refresh_token").GetString()!);
+        var accessToken=json.RootElement.GetProperty("access_token").GetString()!;
+        if(readOnly)
+        {
+            Check(!json.RootElement.TryGetProperty("refresh_token",out _),"browser read-only grant never issues refresh token");
+            var jwt=json.RootElement.GetProperty("id_token").GetString()!.Split('.');
+            Check(jwt.Length==3,"browser ID token is a signed compact JWT");
+            using var header=JsonDocument.Parse(WebEncoders.Base64UrlDecode(jwt[0]));
+            using var claims=JsonDocument.Parse(WebEncoders.Base64UrlDecode(jwt[1]));
+            Check(header.RootElement.GetProperty("alg").GetString()=="RS256" &&
+                !string.IsNullOrWhiteSpace(header.RootElement.GetProperty("kid").GetString()) &&
+                claims.RootElement.GetProperty("nonce").GetString()=="actual-nonce" &&
+                claims.RootElement.GetProperty("iss").GetString()==issuer &&
+                Guid.TryParse(claims.RootElement.GetProperty("sub").GetString(),out _),
+                "actual ID token matches BFF issuer/nonce/subject/RS256 contract");
+            var bytes=JsonSerializer.SerializeToUtf8Bytes(new {
+                access=accessToken,sub=claims.RootElement.GetProperty("sub").GetString(),exp=DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            }).Length+28;
+            Check((bytes*4+2)/3<=3800,"actual encrypted access-only cookie fits BFF size budget");
+            return(accessToken,string.Empty);
+        }
+        return(accessToken,json.RootElement.GetProperty("refresh_token").GetString()!);
     }
     static bool HasCode(HttpResponseMessage reply)=> (int)reply.StatusCode<500 && reply.Headers.Location is Uri uri &&
         uri.IsAbsoluteUri && QueryHelpers.ParseQuery(uri.Query).ContainsKey("code");
@@ -609,7 +699,9 @@ async Task Metadata(HttpClient client, int expectedSigningKeys)
         root.GetProperty("token_endpoint").GetString() == issuer + "connect/token", "canonical advertised endpoints");
     Check(root.GetProperty("code_challenge_methods_supported").EnumerateArray().Any(x => x.GetString() == "S256"), "PKCE S256 advertised");
     var jwksUri = root.GetProperty("jwks_uri").GetString()!;
-    Check(jwksUri.StartsWith(issuer, StringComparison.Ordinal), "same-origin JWKS");
+    Check(jwksUri.StartsWith(issuer+".well-known/", StringComparison.Ordinal), "same-origin JWKS");
+    Check(root.GetProperty("id_token_signing_alg_values_supported").EnumerateArray().Any(x=>x.GetString()=="RS256"),
+        "RS256 ID token signing advertised");
     using var jwks = JsonDocument.Parse(await client.GetStringAsync(jwksUri));
     var keys = jwks.RootElement.GetProperty("keys").EnumerateArray().ToArray();
     var signingKeys = keys.Where(k => k.TryGetProperty("use", out var use) && use.GetString() == "sig").ToArray();
@@ -666,3 +758,4 @@ sealed class FixtureOperatorTerminal(bool interactive,params string[] decisions)
     public void Reveal(string line)=>Reveals.Add(line);
     public void Audit(string line)=>Audits.Add(line);
 }
+

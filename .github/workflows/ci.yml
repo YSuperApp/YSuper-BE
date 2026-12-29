@@ -128,10 +128,47 @@ jobs:
         run: dotnet list YSuper-BE.csproj package --vulnerable --include-transitive
         continue-on-error: true
 
+  # Credential-only preflight runs the exact same artifact with no schema/deploy writes.
+  # Mutually exclusive with release; both switches default OFF.
+  preflight-dev:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.YSUPER_DEV_PREFLIGHT_ENABLED == 'true' && vars.YSUPER_DEV_RELEASE_ENABLED != 'true'
+    needs: verify
+    name: preflight-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: dev-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: ysuper-backend-${{ github.sha }}
+          path: release-artifact
+      - name: Verify exact commit and payload
+        run: |
+          test "$(cat release-artifact/source-commit.txt)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/dev | cut -f1)" = "$GITHUB_SHA"
+          (cd release-artifact && sha256sum --check SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/verified-backend"
+          tar -xzf release-artifact/backend.tar.gz -C "$RUNNER_TEMP/verified-backend"
+      - name: Verify restricted real DEV login and exact schema without migration
+        env:
+          YSUPER_MIGRATION_CONNECTION: ${{ secrets.YSUPER_DEV_MIGRATION_CONNECTION }}
+          YSUPER_MIGRATION_EXPECTED_HOST: ${{ vars.YSUPER_DEV_DIRECT_HOST }}
+          YSUPER_MIGRATION_EXPECTED_DATABASE: ysuper
+          YSUPER_MIGRATION_EXPECTED_ROLE: ysuper_schema_migrator
+        run: dotnet "$RUNNER_TEMP/verified-backend/YSuper-BE.dll" --migrate-check
+
   # Disabled by default. Enable only after protected dev-release environment, scoped
   # migration credential, exact DEV host, hook and Render Auto-Deploy OFF are confirmed.
   release-dev:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.YSUPER_DEV_RELEASE_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.YSUPER_DEV_RELEASE_ENABLED == 'true' && vars.YSUPER_DEV_PREFLIGHT_ENABLED != 'true'
     needs: verify
     name: release-dev
     runs-on: ubuntu-latest

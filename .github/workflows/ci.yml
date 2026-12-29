@@ -38,6 +38,10 @@ jobs:
       - run: bash scripts/verify-foundation.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Verify isolated owner-only web identity seed tool
+        run: bash scripts/verify-web-seed.sh
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - name: Verify Identity schema, constraints and fixture runtime grants
         run: bash scripts/verify-identity-schema.sh
         env:
@@ -45,6 +49,8 @@ jobs:
       - name: Verify domain profile ownership and session lifecycle (isolated PG)
         run: |
           dotnet run --project tests/IdentityServices/IdentityServices.csproj --configuration Release
+      - name: Verify embedded account UI script (Node VM)
+        run: node --test tests/account-ui-script.test.mjs
       - name: Verify gated HTTPS OIDC discovery and encrypted Data Protection rotation
         run: dotnet run --project tests/IdentityRuntime/IdentityRuntime.csproj --configuration Release
       - name: Verify private CLI executable rejects redirected proof reveal

@@ -82,6 +82,10 @@ using (var runtime = IdentityRuntime.Load(Build(config))!)
     await Metadata(client, 1);
     using var blocked = await client.PostAsync(issuer + "connect/token", new FormUrlEncodedContent(new Dictionary<string,string>()));
     Check(blocked.StatusCode == HttpStatusCode.NotFound, "grant issuance closed");
+    using(var account=await client.GetAsync(issuer+"identity/account"))
+        Check(account.StatusCode==HttpStatusCode.NotFound,"account UI closed without user-flow gate");
+    using(var script=await client.GetAsync(issuer+"identity/account.js"))
+        Check(script.StatusCode==HttpStatusCode.NotFound,"account UI script closed without user-flow gate");
     using var auth = await client.GetAsync(issuer + "connect/authorize");
     Check(auth.StatusCode == HttpStatusCode.NotFound, "authorize closed");
     using var wrongHost = new HttpRequestMessage(HttpMethod.Get, issuer + ".well-known/openid-configuration");
@@ -283,6 +287,23 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
             Check(script.StatusCode==HttpStatusCode.OK &&
                 (await script.Content.ReadAsStringAsync()).Contains("X-CSRF-TOKEN"),"same-origin login script fetches CSRF");
 
+        using(var account=await guest.GetAsync(issuer+"identity/account?secret=must-not-echo&return=https://evil.example.invalid"))
+        {
+            var html=await account.Content.ReadAsStringAsync();
+            Check(account.StatusCode==HttpStatusCode.OK && account.Content.Headers.ContentType?.MediaType=="text/html" &&
+                account.Headers.CacheControl?.NoStore==true && account.Headers.Contains("Content-Security-Policy") &&
+                html.Contains("/identity/account.js") && !html.Contains("must-not-echo") && !html.Contains("evil.example.invalid") &&
+                new[]{"register","verify","resend","recovery","reset"}.All(id=>html.Contains($"id=\"{id}\" method=\"post\" action=\"/identity/{id}\"")) &&
+                Regex.Matches(html,"<fieldset disabled>").Count==5 && html.Contains(new Uri(callback).GetLeftPart(UriPartial.Authority)+"/profile"),
+                "account UI gated, all five forms POST-only initially disabled, no reflected URL or challenge, canonical return");
+        }
+        using(var script=await guest.GetAsync(issuer+"identity/account.js"))
+        {
+            var js=await script.Content.ReadAsStringAsync();
+            Check(script.StatusCode==HttpStatusCode.OK && script.Content.Headers.ContentType?.MediaType=="text/javascript" &&
+                js.Contains("X-CSRF-TOKEN") && js.Contains("redirect:'error'") && js.Contains("pagehide") &&
+                !js.Contains("localStorage") && !js.Contains("sessionStorage") && !js.Contains("innerHTML"),"safe same-origin account action script");
+        }
         using(var csrfLess=await guest.PostAsJsonAsync(issuer+"identity/register",new {email=emailA,password,displayName="A"}))
             Check(csrfLess.StatusCode==HttpStatusCode.BadRequest,"actual registration missing CSRF/origin denied");
         using(var foreign=await Post(guest,"identity/register",new {email="outside@example.invalid",password,displayName="X"}))

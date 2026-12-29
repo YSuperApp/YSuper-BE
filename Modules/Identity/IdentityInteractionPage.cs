@@ -24,9 +24,91 @@ public static class IdentityInteractionPage
           <label for="password">Mật khẩu</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
           <button type="submit" id="submit" disabled>Đăng nhập</button>
           <p id="status" role="status" aria-live="polite">Đang chuẩn bị bảo mật…</p>
-          </form><noscript>Vui lòng bật JavaScript để thực hiện đăng nhập an toàn.</noscript>
+          </form><p><a href="/identity/account">Đăng ký, xác minh hoặc khôi phục tài khoản DEV</a></p><noscript>Vui lòng bật JavaScript để thực hiện đăng nhập an toàn.</noscript>
           """,true),"text/html; charset=utf-8",Encoding.UTF8);
     }
+    // Separate account page, no authorization request parameters are copied or accepted.
+    // Returning to the canonical frontend profile requires a fresh BFF authorization transaction.
+    public static IResult Account(HttpContext http,Uri callback)
+    {
+        Headers(http);
+        var profile=E(callback.GetLeftPart(UriPartial.Authority)+"/profile");
+        var body=$"""
+          <p>Dành riêng cho tài khoản DEV được cấp quyền. Mã xác minh và khôi phục chỉ nhận qua hộp thư thử nghiệm riêng của dự án.</p>
+          <details open><summary>Đăng ký</summary>
+          <form id="register" method="post" action="/identity/register"><fieldset disabled>
+          <label for="register-name">Tên hiển thị</label><input id="register-name" name="displayName" maxlength="80" autocomplete="name" required>
+          <label for="register-email">Email thử nghiệm</label><input id="register-email" name="email" type="email" maxlength="254" autocomplete="username" required>
+          <label for="register-password">Mật khẩu (ít nhất 12 ký tự)</label><input id="register-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+          <button type="submit">Tạo tài khoản</button></fieldset><p role="status" aria-live="polite"></p></form></details>
+          <details><summary>Xác minh email</summary>
+          <form id="verify" method="post" action="/identity/verify"><fieldset disabled>
+          <label for="verify-id">Mã giao dịch xác minh</label><input id="verify-id" name="challengeId" maxlength="36" autocomplete="off" required>
+          <label for="verify-secret">Mã xác minh riêng</label><input id="verify-secret" name="secret" type="password" maxlength="256" autocomplete="one-time-code" required>
+          <label for="verify-password">Mật khẩu đã đăng ký</label><input id="verify-password" name="password" type="password" maxlength="256" autocomplete="current-password" required>
+          <button type="submit">Xác minh</button></fieldset><p role="status" aria-live="polite"></p></form>
+          <form id="resend" method="post" action="/identity/resend"><fieldset disabled>
+          <label for="resend-email">Email thử nghiệm</label><input id="resend-email" name="email" type="email" maxlength="254" autocomplete="username" required>
+          <button class="secondary" type="submit">Yêu cầu gửi lại mã</button></fieldset><p role="status" aria-live="polite"></p></form></details>
+          <details><summary>Quên mật khẩu</summary>
+          <form id="recovery" method="post" action="/identity/recovery"><fieldset disabled>
+          <label for="recovery-email">Email thử nghiệm</label><input id="recovery-email" name="email" type="email" maxlength="254" autocomplete="username" required>
+          <button type="submit">Yêu cầu mã khôi phục</button></fieldset><p role="status" aria-live="polite"></p></form>
+          <form id="reset" method="post" action="/identity/reset"><fieldset disabled>
+          <label for="reset-id">Mã giao dịch khôi phục</label><input id="reset-id" name="challengeId" maxlength="36" autocomplete="off" required>
+          <label for="reset-secret">Mã khôi phục riêng</label><input id="reset-secret" name="secret" type="password" maxlength="256" autocomplete="one-time-code" required>
+          <label for="reset-password">Mật khẩu mới (ít nhất 12 ký tự)</label><input id="reset-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+          <button type="submit">Đặt lại mật khẩu</button></fieldset><p role="status" aria-live="polite"></p></form></details>
+          <p><a href="{profile}">Quay về hồ sơ YSuper để bắt đầu đăng nhập mới</a></p>
+          <noscript>Cần bật JavaScript để sử dụng biểu mẫu bảo mật. Không có dữ liệu nào được gửi.</noscript>
+          """;
+        return Results.Content(Layout("Tài khoản YSuper DEV",body,false,true),"text/html; charset=utf-8",Encoding.UTF8);
+    }
+    public static IResult AccountScript()=>Results.Content("""
+        (() => {
+          'use strict';
+          const operations = [
+            ['register', ['email','password','displayName'], 202, 'Yêu cầu được tiếp nhận. Nếu đủ điều kiện, kiểm tra hộp thư thử nghiệm riêng rồi xác minh.'],
+            ['verify', ['challengeId','secret','password'], 204, 'Đã xác minh. Quay về hồ sơ để bắt đầu đăng nhập mới.'],
+            ['resend', ['email'], 202, 'Yêu cầu được tiếp nhận. Nếu đủ điều kiện, mã sẽ xuất hiện trong hộp thư thử nghiệm riêng.'],
+            ['recovery', ['email'], 202, 'Yêu cầu được tiếp nhận. Nếu đủ điều kiện, kiểm tra hộp thư thử nghiệm riêng.'],
+            ['reset', ['challengeId','secret','password'], 204, 'Đã đặt lại mật khẩu. Quay về hồ sơ để đăng nhập mới.']
+          ];
+          let busy = false;
+          for (const [id, fields, expected, success] of operations) {
+            const form = document.getElementById(id), fieldset = form?.querySelector('fieldset'), status = form?.querySelector('[role=status]');
+            if (!form || !fieldset || !status) continue;
+            form.addEventListener('submit', async event => {
+              event.preventDefault();
+              if (busy) return;
+              busy = true; fieldset.disabled = true; status.textContent = 'Đang xử lý…';
+              const payload = Object.fromEntries(fields.map(name => [name, form.elements[name].value]));
+              try {
+                const csrf = await fetch('/identity/csrf', {cache:'no-store',credentials:'same-origin',redirect:'error'});
+                if (!csrf.ok) throw new Error();
+                const data = await csrf.json();
+                if (typeof data.csrf !== 'string' || !data.csrf) throw new Error();
+                const response = await fetch('/identity/' + id, {method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',
+                  headers:{'Content-Type':'application/json','X-CSRF-TOKEN':data.csrf},body:JSON.stringify(payload)});
+                status.textContent = response.status === expected ? success : response.status === 429 ? 'Vui lòng chờ trước khi thử lại.' : 'Không thể hoàn tất. Kiểm tra thông tin, mã hoặc thời hạn.';
+                if (response.status === expected) form.reset();
+              } catch { status.textContent = 'Không thể xác nhận kết quả. Kiểm tra trạng thái trước khi thử lại.'; }
+              finally {
+                for (const key of ['secret','password','challengeId']) {
+                  if (fields.includes(key)) { form.elements[key].value = ''; delete payload[key]; }
+                }
+                busy = false; fieldset.disabled = false;
+              }
+            });
+            fieldset.disabled = false;
+          }
+          // Avoid restoring private codes via history navigation or bfcache.
+          window.addEventListener('pagehide', () => {
+            for (const form of document.forms) for (const key of ['secret','password','challengeId'])
+              if (form.elements[key]) form.elements[key].value = '';
+          });
+        })();
+        ""","text/javascript; charset=utf-8",Encoding.UTF8);
     public static IResult Consent(HttpContext http,OpenIddictRequest oidc,string csrf,string proof)
     {
         Headers(http, new Uri(oidc.RedirectUri!).GetLeftPart(UriPartial.Authority));
@@ -61,11 +143,11 @@ public static class IdentityInteractionPage
         http.Response.Headers["Referrer-Policy"]="no-referrer";
         http.Response.Headers["Cache-Control"]="no-store";
     }
-    private static string Layout(string title,string body,bool script)=>$"""
+    private static string Layout(string title,string body,bool script,bool accountScript=false)=>$"""
         <!doctype html><html lang="vi"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>{E(title)} | YSuper</title><link rel="stylesheet" href="/identity/interaction.css">
-        {(script?"<script src=\"/identity/interaction.js\" defer></script>":"")}</head>
+        {(script?"<script src=\"/identity/interaction.js\" defer></script>":accountScript?"<script src=\"/identity/account.js\" defer></script>":"")}</head>
         <body><main><div class="brand">YSuper</div><h1>{E(title)}</h1>{body}</main></body></html>
         """;
     public static IResult Script()=>Results.Content("""
@@ -107,6 +189,6 @@ public static class IdentityInteractionPage
         .brand{font-size:24px;font-weight:850;color:#2859ee}h1{font-size:1.65rem}p,li{line-height:1.6;color:#4c5270}
         label{display:block;font-weight:650;margin-top:16px}input,button{font:inherit;width:100%;min-height:48px;border-radius:12px;margin-top:8px;padding:12px}
         input{border:1px solid #a9afc6}button{border:0;background:#2859ee;color:white;font-weight:700;cursor:pointer;margin-top:18px}
-        button.secondary{background:#eef1ff;color:#234ab8}button:disabled{opacity:.5;cursor:wait}button:focus-visible,input:focus-visible{outline:3px solid #69a1ff;outline-offset:2px}
+        fieldset{padding:0;margin:0;border:0;min-width:0}details{border-top:1px solid #e3e7f4;padding:14px 0}summary{font-weight:700;cursor:pointer}a{color:#234ab8;text-underline-offset:3px}button.secondary{background:#eef1ff;color:#234ab8}button:disabled{opacity:.5;cursor:wait}button:focus-visible,input:focus-visible{outline:3px solid #69a1ff;outline-offset:2px}
         ""","text/css; charset=utf-8",Encoding.UTF8);
 }

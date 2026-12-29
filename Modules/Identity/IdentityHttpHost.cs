@@ -146,6 +146,8 @@ public static class IdentityHttpHost
     public static void Map(WebApplication app,IdentityHttpOptions settings)
     {
         app.MapGet("/identity/interaction.js",IdentityInteractionPage.Script);
+        app.MapGet("/identity/account",(HttpContext http)=>IdentityInteractionPage.Account(http,settings.Redirect));
+        app.MapGet("/identity/account.js",IdentityInteractionPage.AccountScript);
         app.MapGet("/identity/interaction.css",IdentityInteractionPage.Style);
         app.MapGet("/identity/csrf",(HttpContext http,IAntiforgery anti,LoginDeviceProof devices)=>{
             if(devices.Read(http.Request.Cookies[Device]) is null)

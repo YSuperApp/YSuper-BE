@@ -137,10 +137,12 @@ WebApplication Build(string connection)
     builder.WebHost.ConfigureKestrel(o=>o.Listen(IPAddress.Loopback,5297,l=>l.UseHttps(tls)));
     builder.Services.AddDbContext<AppDbContext>(o=>{o.UseNpgsql(connection);o.UseOpenIddict();});
     builder.Services.AddIdentityFoundation();
+    builder.Services.AddCors(o=>o.AddPolicy("Frontend",policy=>policy.WithOrigins("https://ysuper-fe-dev.vercel.app").AllowAnyHeader().AllowAnyMethod()));
     builder.Services.AddSingleton<IAccountVerificationMailbox,NoExternalMailbox>();
     runtime.Register(builder.Services);
     var host=builder.Build();
     runtime.ApplyTransportBoundary(host);
+    host.UseCors("Frontend");
     host.UseAuthentication();host.UseAuthorization();runtime.MapUserFlows(host);
     return host;
 }

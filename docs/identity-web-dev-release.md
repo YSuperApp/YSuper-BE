@@ -8,6 +8,7 @@ fields with anti-forgery and protected consent proof, explicit approve/deny, acc
 Vietnamese labels, no inline scripts. Native form POST requires same Origin, CSRF,
 exact consent proof and a single valid decision. Existing header-based API contract
 remains; mixed/duplicate proof channels, wrong origin and tampered requests denied.
+Previously bound browser interaction requires fresh credential authentication on re-entry, not a second grant.
 Deny yields access_denied with no code; approval commits before redirect. CSP blocks
 framing and third-party resources; form action permits issuer and exact callback
 origin for the browser redirect. No login/consent HTML when gates disabled.
@@ -42,7 +43,8 @@ DataProtectionKeys, UPDATE only ("State","Attempts","LeaseId","LeaseUntil","Avai
 "Ciphertext") on IdentityMailboxOutbox. No owner membership, account access, DELETE,
 DDL/role/client administration, grant option, key writes, or credential sharing.
 See identity-activation-dev.md, identity-mailbox-dev.md and identity-mailbox-operator-dev.md.
-Review role inheritance, existing grants, exact direct host and migration history,
+Neon DEV direct host confirmed from Connect view with pooling off: ep-flat-heart-brsjan71.c-6.ap-southeast-1.aws.neon.tech.
+Review role inheritance, existing grants and migration history,
 private DP-only certificate access/runner/synthetic test allowlist before approval.
 No migration, grant, seed, credential distribution, live mailbox or retention operation
 in this PR. Vercel BFF separate AES key needs independent approval; no cert reuse.

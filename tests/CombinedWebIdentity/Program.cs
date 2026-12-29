@@ -25,7 +25,7 @@ const string issuer = "https://ysuper-be-dev.onrender.com/";
 const string callback = "https://ysuper-fe-dev.vercel.app/api/auth-callback";
 const string clientId = "ysuper-web-dev";
 const string db = "Host=127.0.0.1;Port=5432;Database=ysuper_combined_ci;Username=ysuper_ci;Password=fixture_only_password";
-const string runtimeDb = "Host=127.0.0.1;Port=5432;Database=ysuper_combined_ci;Username=ysuper_combined_runtime;Password=runtime_fixture_only_password";
+const string runtimeDb = "Host=127.0.0.1;Port=5432;Database=ysuper_combined_ci;Username=ysuper_runtime;Password=runtime_fixture_only_password";
 const string emailA = "combined-a@example.invalid", emailB = "combined-b@example.invalid";
 var pwA = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + "Aa1!";
 var pwB = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + "Bb2!";
@@ -49,11 +49,16 @@ tlsRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags
 tlsRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection {new Oid("1.3.6.1.5.5.7.3.1")},false));
 using var tlsPublic = tlsRequest.Create(ca,DateTimeOffset.UtcNow.AddHours(-1),DateTimeOffset.UtcNow.AddDays(1),RandomNumberGenerator.GetBytes(16));
 using var tls = tlsPublic.CopyWithPrivateKey(tlsKey);
+var serviceKey = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+var encryptionKey = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
 var config = new Dictionary<string,string?>
 {
     ["IdentityServer:Enabled"]="true", ["IdentityServer:Issuer"]=issuer,
     ["IdentityServer:UserFlows:Enabled"]="true", ["IdentityServer:UserFlows:ClientId"]=clientId,
     ["IdentityServer:UserFlows:RedirectUri"]=callback,
+    ["IdentityServer:UserFlows:WebVault:Enabled"]="true",
+    ["IdentityServer:UserFlows:WebVault:ServiceKey"]=serviceKey,
+    ["IdentityServer:UserFlows:WebVault:EncryptionKey"]=encryptionKey,
     ["IdentityServer:UserFlows:TestEmails:0"]=emailA, ["IdentityServer:UserFlows:TestEmails:1"]=emailB
 };
 Put("Signing",sign); Put("Encryption",enc); Put("DataProtection",dp);
@@ -96,7 +101,7 @@ try
     await using (var scope=app.Services.CreateAsyncScope())
     {
         var ctx=scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Check(await ctx.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync()=="ysuper_combined_runtime","restricted runtime");
+        Check(await ctx.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync()=="ysuper_runtime","restricted runtime");
     }
     var start = new ProcessStartInfo("node"){UseShellExecute=false,WorkingDirectory=Directory.GetCurrentDirectory()};
     start.ArgumentList.Add("tests/CombinedWebIdentity/combined.mjs");
@@ -107,6 +112,7 @@ try
     start.Environment["GITHUB_ACTIONS"]="true";
     start.Environment["YSUPER_COMBINED_FIXTURE"]="isolated";
     start.Environment["FIXTURE_CA"]=caPath;
+    start.Environment["FIXTURE_SERVICE_KEY"]=serviceKey;
     start.Environment["FIXTURE_FE_DIR"]=Environment.GetEnvironmentVariable("FIXTURE_FE_DIR")??throw new InvalidOperationException("Pinned FE checkout required.");
     start.Environment["FIXTURE_PASSWORD_A"]=pwA;
     start.Environment["FIXTURE_PASSWORD_B"]=pwB;

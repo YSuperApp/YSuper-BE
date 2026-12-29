@@ -28,6 +28,7 @@ using OpenIddict.Server;
 using OpenIddict.Validation;
 using YSuper_BE.Data;
 using YSuper_BE.Modules.Identity;
+using YSuper.MailboxOperator;
 
 if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
     throw new InvalidOperationException("Isolated CI fixture only.");
@@ -290,6 +291,64 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
             Check(signup.StatusCode==HttpStatusCode.Accepted && signup.Headers.CacheControl?.NoStore==true,"actual registration accepted and no-store");
             using var unverified=await Post(entry.Item1,"identity/login",new{email=entry.Item2,password});
             Check(unverified.StatusCode==HttpStatusCode.Unauthorized,"actual login unverified denied");
+            if(entry.Item2==emailB)
+            {
+                // Exercise the same private executable runner and independent read-only XML repository
+                // against the real registered user and operator PostgreSQL login. No proof in CI logs.
+                var temp=Directory.CreateTempSubdirectory("ysuper-mailbox-ci-");
+                try
+                {
+                    var path0=Path.Combine(temp.FullName,"dp-current.pfx");
+                    var path1=Path.Combine(temp.FullName,"dp-old.pfx");
+                    var wrongPath=Path.Combine(temp.FullName,"wrong-dp.pfx");
+                    File.WriteAllBytes(path0,dpNext.Export(X509ContentType.Pkcs12,pfxPassword));
+                    File.WriteAllBytes(path1,dp.Export(X509ContentType.Pkcs12,pfxPassword));
+                    File.WriteAllBytes(wrongPath,enc.Export(X509ContentType.Pkcs12,pfxPassword));
+                    var settings=new Dictionary<string,string?> {
+                        ["YSUPER_MAILBOX_TARGET"]="ci",["GITHUB_ACTIONS"]="true",
+                        ["YSUPER_MAILBOX_OPERATOR_PASSWORD"]=operatorPassword,
+                        ["YSUPER_MAILBOX_TEST_EMAILS"]=emailA+","+emailB,
+                        ["YSUPER_MAILBOX_DP_PFX_0"]=path0,["YSUPER_MAILBOX_DP_PASSWORD_0"]=pfxPassword,
+                        ["YSUPER_MAILBOX_DP_PFX_1"]=path1,["YSUPER_MAILBOX_DP_PASSWORD_1"]=pfxPassword
+                    };
+                    string? Env(string key)=>settings.GetValueOrDefault(key);
+                    var redirected=new FixtureOperatorTerminal(false);
+                    Check(await OperatorCli.RunAsync(["claim"],_=>throw new Exception("Must not read config"),redirected)==2 &&
+                        redirected.Reveals.Count==0,"CLI noninteractive claim denied before config/DB access");
+                    var cancel=new FixtureOperatorTerminal(true,"NO");
+                    Check(await OperatorCli.RunAsync(["claim"],Env,cancel)==0 && cancel.Reveals.Count==0,
+                        "CLI explicit human reveal confirmation required");
+                    var wrong=new FixtureOperatorTerminal(true,"REVEAL");
+                    settings["YSUPER_MAILBOX_DP_PFX_0"]=wrongPath;
+                    settings["YSUPER_MAILBOX_DP_PFX_1"]=null;
+                    settings["YSUPER_MAILBOX_DP_PASSWORD_1"]=null;
+                    Check(await OperatorCli.RunAsync(["claim"],Env,wrong)==1 && wrong.Reveals.Count==0 &&
+                        wrong.Audits.Single().Contains("outcome=failed"),"wrong DP cert fails before proof reveal");
+                    settings["YSUPER_MAILBOX_DP_PFX_0"]=path0;
+                    settings["YSUPER_MAILBOX_DP_PFX_1"]=path1;
+                    settings["YSUPER_MAILBOX_DP_PASSWORD_1"]=pfxPassword;
+                    var status=new FixtureOperatorTerminal(false);
+                    Check(await OperatorCli.RunAsync(["status"],Env,status)==0 &&
+                        status.Lines.Single().Contains("pending=1 leased=0") && status.Reveals.Count==0,
+                        "CLI status is aggregate only; no lease on cancelled/invalid cert");
+                    var terminal=new FixtureOperatorTerminal(true,"REVEAL","ACK");
+                    Check(await OperatorCli.RunAsync(["claim"],Env,terminal)==0 &&
+                        terminal.Reveals.Count==4 && terminal.Reveals[0]=="Recipient: "+emailB,
+                        "CLI decrypts with separate read-only DP repository and commits ACK");
+                    var challenge=Guid.Parse(terminal.Reveals.Single(x=>x.StartsWith("Challenge: "))[11..]);
+                    var secret=terminal.Reveals.Single(x=>x.StartsWith("Proof: "))[7..];
+                    Check(!terminal.Audits.Concat(terminal.Lines).Any(x=>x.Contains(secret)||x.Contains(emailB)||
+                        x.Contains(challenge.ToString("D"))||x.Contains(operatorPassword)||x.Contains(pfxPassword)),
+                        "CLI audit and ordinary output omit recipient, challenge, proof, credentials");
+                    using var verifyCli=await Post(entry.Item1,"identity/verify",new{challengeId=challenge,secret,password});
+                    Check(verifyCli.StatusCode==HttpStatusCode.NoContent,"actual HTTPS verifies CLI handoff proof");
+                    using var loginCli=await Post(entry.Item1,"identity/login",new{email=entry.Item2,password});
+                    Check(loginCli.StatusCode==HttpStatusCode.NoContent,"actual CLI-verified account login passes");
+                    Check(await mailbox.ClaimAsync() is null,"CLI completion is durable and not redelivered");
+                }
+                finally{temp.Delete(true);}
+                continue;
+            }
             var proof=await mailbox.ClaimAsync() ?? throw new Exception("Missing durable proof.");
             Check(proof.Recipient==entry.Item2 && proof.Kind==1 && proof.ChallengeId==proof.MessageId,"operator decrypted correct verification proof");
             Check(await mailbox.ClaimAsync() is null,"concurrent claim cannot see leased message");
@@ -392,6 +451,29 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
             await owner.Database.ExecuteSqlInterpolatedAsync($"""UPDATE "IdentityMailboxOutbox" SET "AvailableAt"=clock_timestamp()-interval '1 second' WHERE "Id"={duplicateId}""");
         }
         Check(await mailbox.ClaimAsync() is null,"five attempts exhaust retry budget");
+        // 101 disposable expired rows, active row left unchanged; operator can only scrub 100 per call.
+        await using(var scope=adminApp.Services.CreateAsyncScope())
+        {
+            var owner=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await owner.Database.ExecuteSqlRawAsync("""
+                INSERT INTO public."IdentityMailboxOutbox" ("Id","CreatedAt","ExpiresAt","AvailableAt","Ciphertext")
+                SELECT gen_random_uuid(),clock_timestamp()-interval '2 hours',clock_timestamp()-interval '1 hour',
+                    clock_timestamp()-interval '2 hours','fixture-cipher' FROM generate_series(1,101);
+                INSERT INTO public."IdentityMailboxOutbox" ("Id","CreatedAt","ExpiresAt","AvailableAt","Ciphertext")
+                VALUES(gen_random_uuid(),clock_timestamp(),clock_timestamp()+interval '1 hour',clock_timestamp(),'fixture-active');
+                
+                """);
+            string? SweepEnv(string key)=>key switch{
+                "YSUPER_MAILBOX_TARGET"=>"ci","GITHUB_ACTIONS"=>"true","YSUPER_MAILBOX_OPERATOR_PASSWORD"=>operatorPassword,_=>null};
+            var sweep=new FixtureOperatorTerminal(false);
+            Check(await OperatorCli.RunAsync(["sweep"],SweepEnv,sweep)==0 && sweep.Lines.Single()=="scrubbed=100 batch_limit=100",
+                "CLI sweep caps at 100 and does not require decryption certificate");
+            Check(await mailbox.ExpireAsync()==1 && await mailbox.ExpireAsync()==0,"next bounded sweep completes remaining row idempotently");
+            Check(await owner.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM public.\"IdentityMailboxOutbox\" WHERE \"Ciphertext\"='fixture-cipher'").SingleAsync()==0,
+                "all expired ciphertext scrubbed in bounded batches");
+            var stats=await DevMailboxOperator.StatusAsync(operatorSource);
+            Check(stats.RetentionEligible==0 && stats.Pending==1,"newly scrubbed tombstones retained; active message unchanged");
+        }
         Console.WriteLine("PASS actual gated runtime host signup, verification, consent request binding, token, profile, logout and recovery");
     }
     finally
@@ -570,4 +652,17 @@ sealed class ActivationMailbox:IAccountVerificationMailbox
         proofs[recipient]=(challengeId,secret);return Task.CompletedTask;
     }
     public Task NotifyPasswordChangedAsync(string recipient,CancellationToken ct)=>Task.CompletedTask;
+}
+
+sealed class FixtureOperatorTerminal(bool interactive,params string[] decisions):IOperatorTerminal
+{
+    private readonly Queue<string> _decisions=new(decisions);
+    public bool IsPrivateInteractive=>interactive;
+    public List<string> Lines { get; }=[];
+    public List<string> Reveals { get; }=[];
+    public List<string> Audits { get; }=[];
+    public string? ReadLine()=>_decisions.TryDequeue(out var value)?value:null;
+    public void Output(string line)=>Lines.Add(line);
+    public void Reveal(string line)=>Reveals.Add(line);
+    public void Audit(string line)=>Audits.Add(line);
 }

@@ -42,9 +42,18 @@ version=$(python3 -c 'import json; print(json.load(open("dotnet-tools.json"))["t
 dotnet tool install dotnet-ef --version "$version" --tool-path "$work/tools"
 "$work/tools/dotnet-ef" migrations script --idempotent --no-build --configuration Release --output "$work/baseline.sql"
 test -s "$work/baseline.sql"
+"$work/tools/dotnet-ef" migrations script 20261228082752_IdentityFoundation 20261229010000_IdentityMailboxOutbox --idempotent --no-build --configuration Release --output "$work/mailbox.sql"
+test -s "$work/mailbox.sql"
+sha256sum "$work/mailbox.sql"
 # Verify the exact generated script in this job's isolated service container,
 # not just EF database update. A second apply checks idempotency.
 [[ "${CI_POSTGRES_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ]] || { echo 'Missing CI PostgreSQL service container'; exit 1; }
+"$work/tools/dotnet-ef" migrations script 0 20261228082752_IdentityFoundation --idempotent --no-build --configuration Release --output "$work/previous.sql"
+docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/previous.sql"
+expect_status /health/ready 503
+for attempt in 1 2; do
+  docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/mailbox.sql"
+done
 for attempt in 1 2; do
   docker exec -i "$CI_POSTGRES_CONTAINER" psql --no-psqlrc --set ON_ERROR_STOP=1 --username ysuper_ci --dbname ysuper_ci < "$work/baseline.sql"
 done
@@ -61,7 +70,8 @@ grep -Eiq '^access-control-allow-origin: https://ysuper-ci\.example\.invalid[[:s
 artifact=artifacts/migrations
 mkdir -p "$artifact"
 cp "$work/baseline.sql" "$artifact/baseline.sql"
+cp "$work/mailbox.sql" "$artifact/mailbox.sql"
 git rev-parse HEAD > "$artifact/source-commit.txt"
 printf '%s\n' "$version" > "$artifact/ef-tool-version.txt"
-(cd "$artifact" && sha256sum baseline.sql > SHA256SUMS)
+(cd "$artifact" && sha256sum baseline.sql mailbox.sql > SHA256SUMS)
 echo 'PASS: application info, live, unready before migration, idempotent SQL apply, ready after migration, permitted/denied CORS and preflight' 

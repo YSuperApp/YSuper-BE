@@ -24,7 +24,7 @@ namespace YSuper_BE.Modules.Identity;
 
 // Separate opt-in below discovery; injection of an approved isolated mailbox is mandatory.
 // No client or role is auto-provisioned. No secrets, callback or client inferred from headers/JSON.
-public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect,IReadOnlyList<string> TestEmails)
+public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect,IReadOnlyList<string> TestEmails, bool DurableMailbox = false)
 {
     public static IdentityHttpOptions? Load(IConfiguration configuration,Uri issuer)
     {
@@ -43,7 +43,9 @@ public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect
             emails.Any(e=>string.IsNullOrEmpty(e)||e.Length>254||e!=e.Trim()||
                 !e.EndsWith("@example.invalid",StringComparison.OrdinalIgnoreCase)||!new EmailAddressAttribute().IsValid(e)))
             throw new InvalidOperationException("DEV user flows require 2–10 explicitly allowlisted synthetic test email addresses.");
-        return new(issuer,client,redirect,Array.AsReadOnly(emails));
+        var mode=section["MailboxMode"];
+        if (mode is not (null or "DurableDev")) throw new InvalidOperationException("Unknown DEV mailbox mode.");
+        return new(issuer,client,redirect,Array.AsReadOnly(emails),mode=="DurableDev");
     }
 }
 
@@ -57,6 +59,12 @@ public static class IdentityHttpHost
 
     public static void Register(IServiceCollection services,IdentityHttpOptions settings)
     {
+        if (settings.DurableMailbox)
+        {
+            if (services.Any(x=>x.ServiceType==typeof(IAccountVerificationMailbox)))
+                throw new InvalidOperationException("Conflicting mailbox adapter.");
+            services.AddScoped<IAccountVerificationMailbox,DurableDevMailbox>();
+        }
         if(!services.Any(x=>x.ServiceType==typeof(IAccountVerificationMailbox)))
             throw new InvalidOperationException("User flows require an explicitly registered reviewed isolated mailbox adapter.");
         services.AddSingleton(settings);

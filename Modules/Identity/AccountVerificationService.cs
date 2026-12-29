@@ -89,6 +89,8 @@ public sealed class AccountVerificationService(
                 challenge.Digest = Digest(challenge, account, secret);
                 db.IdentityChallenges.Add(challenge);
                 await db.SaveChangesAsync(ct);
+                if (mailbox is ITransactionalAccountMailbox)
+                    await mailbox.DeliverAsync(email, challenge.Kind, challenge.Id, secret, challenge.ExpiresAt, ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException
@@ -99,8 +101,8 @@ public sealed class AccountVerificationService(
                 return RegistrationStatus.Accepted;
             }
         }
-        // Only after commit. Delivery is not durable; a bounded resend is available.
-        await DeliverAsync(email, challenge, secret, ct);
+        // Compatibility for isolated in-memory fixtures only; durable adapters enqueue inside the transaction.
+        if (mailbox is not ITransactionalAccountMailbox) await DeliverAsync(email, challenge, secret, ct);
         return RegistrationStatus.Accepted;
     }
 
@@ -155,9 +157,11 @@ public sealed class AccountVerificationService(
             challenge.Digest = Digest(challenge, user, secret);
             db.IdentityChallenges.Add(challenge);
             await db.SaveChangesAsync(ct);
+            if (mailbox is ITransactionalAccountMailbox)
+                await mailbox.DeliverAsync(recipient, challenge.Kind, challenge.Id, secret, challenge.ExpiresAt, ct);
             await tx.CommitAsync(ct);
         }
-        await DeliverAsync(recipient, challenge, secret, ct);
+        if (mailbox is not ITransactionalAccountMailbox) await DeliverAsync(recipient, challenge, secret, ct);
         return RegistrationStatus.Accepted;
     }
 
@@ -220,10 +224,11 @@ public sealed class AccountVerificationService(
             var subject = user.Id.ToString("D");
             await authorizations.RevokeBySubjectAsync(subject, ct);
             await tokens.RevokeBySubjectAsync(subject, ct);
+            if (mailbox is ITransactionalAccountMailbox) await mailbox.NotifyPasswordChangedAsync(recipient, ct);
             await tx.CommitAsync(ct);
         }
         // Do not auto-login. Send a separate non-secret notice after commit.
-        try { await mailbox.NotifyPasswordChangedAsync(recipient, ct); }
+        try { if (mailbox is not ITransactionalAccountMailbox) await mailbox.NotifyPasswordChangedAsync(recipient, ct); }
         catch (AccountMailboxUnavailableException) { logger.LogWarning("Password-change notification unavailable."); }
         return true;
     }

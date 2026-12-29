@@ -165,17 +165,26 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
 {
     try { await using var impossible=BuildHost(runtime); throw new Exception("Expected missing mailbox rejection"); }
     catch(InvalidOperationException){Console.WriteLine("PASS user flow activation fails closed without mailbox adapter");}
-    var mailbox=new ActivationMailbox();
-    await using var adminApp=BuildHost(runtime,mailbox);
+    var durableConfig=new Dictionary<string,string?>(activation){["IdentityServer:UserFlows:MailboxMode"]="DurableDev"};
+    using var durableRuntime=IdentityRuntime.Load(Build(durableConfig))!;
+    await using var adminApp=BuildHost(durableRuntime);
     var runtimePassword=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
     const string runtimeRole="ysuper_runtime_activation_ci";
     var runtimePg=new NpgsqlConnectionStringBuilder(pg){Username=runtimeRole,Password=runtimePassword}.ConnectionString;
+    var operatorPassword=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    var operatorPg=new NpgsqlConnectionStringBuilder(pg){Username=DevMailboxOperator.DatabaseRole,Password=operatorPassword}.ConnectionString;
     Guid roleId;
     await using(var seed=adminApp.Services.CreateAsyncScope())
     {
         var ownerDb=seed.ServiceProvider.GetRequiredService<AppDbContext>();
         await ownerDb.Database.ExecuteSqlRawAsync($"CREATE ROLE {runtimeRole} LOGIN PASSWORD '{runtimePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS");
+        await ownerDb.Database.ExecuteSqlRawAsync($"CREATE ROLE ysuper_mailbox_operator LOGIN PASSWORD '{operatorPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS");
         await ownerDb.Database.ExecuteSqlRawAsync("""
+            REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+            GRANT USAGE ON SCHEMA public TO ysuper_mailbox_operator;
+            GRANT SELECT ON "IdentityMailboxOutbox","DataProtectionKeys" TO ysuper_mailbox_operator;
+            GRANT UPDATE ("State","Attempts","LeaseId","LeaseUntil","AvailableAt","Ciphertext") ON "IdentityMailboxOutbox" TO ysuper_mailbox_operator;
+            GRANT INSERT ("Id","CreatedAt","ExpiresAt","AvailableAt","Ciphertext") ON "IdentityMailboxOutbox" TO ysuper_runtime_activation_ci;
             GRANT USAGE ON SCHEMA public TO ysuper_runtime_activation_ci;
             GRANT SELECT ON "__EFMigrationsHistory","AspNetRoles","OpenIddictApplications","OpenIddictScopes" TO ysuper_runtime_activation_ci;
             GRANT SELECT,INSERT ON "DataProtectionKeys","AspNetUserRoles" TO ysuper_runtime_activation_ci;
@@ -197,7 +206,19 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
             Requirements={Requirements.Features.ProofKeyForCodeExchange}
         });
     }
-    await using var app=BuildHost(runtime,mailbox,runtimePg);
+    await using var app=BuildHost(durableRuntime,connection:runtimePg);
+    await using var operatorSource=NpgsqlDataSource.Create(operatorPg);
+    await using var runtimeSource=NpgsqlDataSource.Create(runtimePg);
+    // This separate service provider uses operator credentials and cannot write DP keys.
+    var operatorServices=new ServiceCollection();
+    operatorServices.AddLogging();
+    operatorServices.AddDbContext<AppDbContext>(o=>{o.UseNpgsql(operatorPg);o.UseOpenIddict();});
+    operatorServices.AddDataProtection().SetApplicationName("YSuper.Identity:"+issuer)
+        .PersistKeysToDbContext<AppDbContext>().UnprotectKeysWithAnyCertificate(dpNext,dp)
+        .DisableAutomaticKeyGeneration();
+    await using var operatorProvider=operatorServices.BuildServiceProvider();
+    var mailbox=new DevMailboxOperator(operatorSource,operatorProvider.GetRequiredService<IDataProtectionProvider>(),durableRuntime.UserFlows!.TestEmails);
+    var wrongOperator=new DevMailboxOperator(runtimeSource,operatorProvider.GetRequiredService<IDataProtectionProvider>(),durableRuntime.UserFlows!.TestEmails);
     await app.StartAsync();
     try
     {
@@ -214,6 +235,28 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
                 catch(PostgresException ex) when(ex.SqlState=="42501"){Console.WriteLine("PASS restricted actual runtime denies DDL/admin/delete/history write");}
             }
         }
+        await using(var operatorConnection=await operatorSource.OpenConnectionAsync())
+        {
+            foreach(var sql in new[]{"SELECT * FROM \"AspNetUsers\" LIMIT 0","DELETE FROM \"IdentityMailboxOutbox\" WHERE false",
+                "INSERT INTO \"DataProtectionKeys\" (\"FriendlyName\",\"Xml\") VALUES ('forbidden','forbidden')",
+                "UPDATE \"IdentityMailboxOutbox\" SET \"ExpiresAt\"=clock_timestamp() WHERE false"})
+            {
+                await using var command=new NpgsqlCommand(sql,operatorConnection);
+                try{await command.ExecuteNonQueryAsync();throw new Exception("Unexpected operator privilege.");}
+                catch(PostgresException ex) when(ex.SqlState=="42501"){Console.WriteLine("PASS restricted operator denies account/key writes, delete and expiry override");}
+            }
+        }
+        try{await wrongOperator.ClaimAsync();throw new Exception("Runtime impersonated operator.");}
+        catch(UnauthorizedAccessException){Console.WriteLine("PASS mailbox operator boundary rejects runtime login");}
+        await using(var scope=app.Services.CreateAsyncScope())
+        {
+            var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach(var sql in new[]{"SELECT * FROM \"IdentityMailboxOutbox\" LIMIT 0","UPDATE \"IdentityMailboxOutbox\" SET \"State\"=3 WHERE false"})
+            {
+                try{await db.Database.ExecuteSqlRawAsync(sql);throw new Exception("Unexpected writer privilege.");}
+                catch(PostgresException ex) when(ex.SqlState=="42501"){Console.WriteLine("PASS mailbox writer cannot read or update outbox");}
+            }
+        }
         using var a=CreateClient(); using var b=CreateClient(); using var guest=CreateClient();
         var password=Convert.ToHexString(RandomNumberGenerator.GetBytes(24))+"Aa1!";
         var newPassword=Convert.ToHexString(RandomNumberGenerator.GetBytes(24))+"Bb2!";
@@ -221,19 +264,52 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         using(var csrfLess=await guest.PostAsJsonAsync(issuer+"identity/register",new {email=emailA,password,displayName="A"}))
             Check(csrfLess.StatusCode==HttpStatusCode.BadRequest,"actual registration missing CSRF/origin denied");
         using(var foreign=await Post(guest,"identity/register",new {email="outside@example.invalid",password,displayName="X"}))
-            Check(foreign.StatusCode==HttpStatusCode.BadRequest && mailbox.Count==0,"actual host rejects non-allowlisted registration");
+            Check(foreign.StatusCode==HttpStatusCode.BadRequest && await mailbox.ClaimAsync() is null,"actual host rejects non-allowlisted registration");
         using(var originWrong=await Post(guest,"identity/register",new {email=emailA,password,displayName="A"},wrongOrigin:true))
-            Check(originWrong.StatusCode==HttpStatusCode.BadRequest && mailbox.Count==0,"actual host rejects cross-origin signup");
+            Check(originWrong.StatusCode==HttpStatusCode.BadRequest && await mailbox.ClaimAsync() is null,"actual host rejects cross-origin signup");
         using(var roleOverride=await Post(guest,"identity/register",new {email=emailA,password,displayName="A",role="Admin"}))
-            Check(roleOverride.StatusCode==HttpStatusCode.BadRequest && mailbox.Count==0,"actual registration rejects role override");
+            Check(roleOverride.StatusCode==HttpStatusCode.BadRequest && await mailbox.ClaimAsync() is null,"actual registration rejects role override");
+        // Remove only the fixture grant to force enqueue failure. The user/challenge transaction must roll back.
+        await using(var scope=adminApp.Services.CreateAsyncScope())
+        {
+            var owner=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await owner.Database.ExecuteSqlRawAsync("""REVOKE INSERT ("Id","CreatedAt","ExpiresAt","AvailableAt","Ciphertext") ON "IdentityMailboxOutbox" FROM ysuper_runtime_activation_ci""");
+            try
+            {
+                await using var request=app.Services.CreateAsyncScope();
+                var accounts=request.ServiceProvider.GetRequiredService<AccountVerificationService>();
+                try{await accounts.RegisterCustomerAsync(emailA,password,"Rollback");throw new Exception("Enqueue unexpectedly succeeded.");}
+                catch(AccountMailboxUnavailableException){}
+                Check(!await owner.Users.AnyAsync(u=>u.Email==emailA),"failed durable enqueue rolls back registration");
+            }
+            finally{await owner.Database.ExecuteSqlRawAsync("""GRANT INSERT ("Id","CreatedAt","ExpiresAt","AvailableAt","Ciphertext") ON "IdentityMailboxOutbox" TO ysuper_runtime_activation_ci""");}
+        }
         foreach(var entry in new[]{(a,emailA,"A"),(b,emailB,"B")})
         {
             using var signup=await Post(entry.Item1,"identity/register",new{email=entry.Item2,password,displayName=entry.Item3});
             Check(signup.StatusCode==HttpStatusCode.Accepted && signup.Headers.CacheControl?.NoStore==true,"actual registration accepted and no-store");
             using var unverified=await Post(entry.Item1,"identity/login",new{email=entry.Item2,password});
             Check(unverified.StatusCode==HttpStatusCode.Unauthorized,"actual login unverified denied");
-            var proof=mailbox.Read(entry.Item2);
-            using var verify=await Post(entry.Item1,"identity/verify",new{challengeId=proof.Id,secret=proof.Secret,password});
+            var proof=await mailbox.ClaimAsync() ?? throw new Exception("Missing durable proof.");
+            Check(proof.Recipient==entry.Item2 && proof.Kind==1 && proof.ChallengeId==proof.MessageId,"operator decrypted correct verification proof");
+            Check(await mailbox.ClaimAsync() is null,"concurrent claim cannot see leased message");
+            Check(!await mailbox.CompleteAsync(proof.MessageId,Guid.NewGuid()),"wrong lease cannot acknowledge");
+            await using(var scope=adminApp.Services.CreateAsyncScope())
+            {
+                var owner=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var cipher=await owner.Database.SqlQuery<string>($"""SELECT "Ciphertext" AS "Value" FROM "IdentityMailboxOutbox" WHERE "Id"={proof.MessageId}""").SingleAsync();
+                Check(!cipher.Contains(entry.Item2) && !cipher.Contains(proof.Secret!),"ciphertext stores neither address nor proof in plaintext");
+                Check(await mailbox.RetryAsync(proof.MessageId,proof.LeaseId),"retry scheduled");
+                Check(await mailbox.ClaimAsync() is null,"retry backoff enforced");
+                await owner.Database.ExecuteSqlInterpolatedAsync($"""UPDATE "IdentityMailboxOutbox" SET "AvailableAt"=clock_timestamp()-interval '1 second' WHERE "Id"={proof.MessageId}""");
+            }
+            var retry=await mailbox.ClaimAsync() ?? throw new Exception("Missing retried proof.");
+            Check(retry.MessageId==proof.MessageId && retry.Secret==proof.Secret && retry.LeaseId!=proof.LeaseId,
+                "retry preserves message id and payload, issues new lease");
+            Check(!await mailbox.CompleteAsync(proof.MessageId,proof.LeaseId) && await mailbox.CompleteAsync(retry.MessageId,retry.LeaseId)
+                && !await mailbox.CompleteAsync(retry.MessageId,retry.LeaseId),"stale and repeated acknowledgement cannot mutate");
+            Check(await mailbox.ClaimAsync() is null,"acknowledged message not redelivered");
+            using var verify=await Post(entry.Item1,"identity/verify",new{challengeId=proof.ChallengeId,secret=proof.Secret,password});
             Check(verify.StatusCode==HttpStatusCode.NoContent,"actual verify consumed mailbox challenge");
             using var login=await Post(entry.Item1,"identity/login",new{email=entry.Item2,password});
             Check(login.StatusCode==HttpStatusCode.NoContent,"actual login secure interaction cookie issued");
@@ -264,16 +340,58 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         using var recoveryClient=CreateClient();
         using var recovery=await Post(recoveryClient,"identity/recovery",new{email=emailA});
         Check(recovery.StatusCode==HttpStatusCode.Accepted,"actual recovery generic accepted");
-        var reset=mailbox.Read(emailA);
-        using var changed=await Post(recoveryClient,"identity/reset",new{challengeId=reset.Id,secret=reset.Secret,password=newPassword});
+        var reset=await mailbox.ClaimAsync() ?? throw new Exception("Missing durable recovery proof.");
+        Check(reset.Recipient==emailA && reset.Kind==2 && await mailbox.CompleteAsync(reset.MessageId,reset.LeaseId),"operator consumes recovery message");
+        using var changed=await Post(recoveryClient,"identity/reset",new{challengeId=reset.ChallengeId,secret=reset.Secret,password=newPassword});
         Check(changed.StatusCode==HttpStatusCode.NoContent &&
             (await SendBearer(a,HttpMethod.Get,"api/v1/me",tokenA.Access)).StatusCode==HttpStatusCode.Unauthorized,
             "actual recovery resets password and revokes prior access");
-        using var replay=await Post(recoveryClient,"identity/reset",new{challengeId=reset.Id,secret=reset.Secret,password=newPassword});
+        using var replay=await Post(recoveryClient,"identity/reset",new{challengeId=reset.ChallengeId,secret=reset.Secret,password=newPassword});
         Check(replay.StatusCode==HttpStatusCode.BadRequest,"actual recovery challenge replay denied");
         using var old=await Post(recoveryClient,"identity/login",new{email=emailA,password});
         using var fresh=await Post(recoveryClient,"identity/login",new{email=emailA,password=newPassword});
         Check(old.StatusCode==HttpStatusCode.Unauthorized && fresh.StatusCode==HttpStatusCode.NoContent,"actual old password denied/new login accepted");
+        var notice=await mailbox.ClaimAsync() ?? throw new Exception("Missing password-change notice.");
+        Check(notice.Kind==3 && notice.Secret is null && notice.ChallengeId is null && notice.Recipient==emailA,
+            "durable password-change notice contains no proof");
+        // Simulate crashed worker / elapsed expiry using only the disposable fixture owner.
+        await using(var scope=adminApp.Services.CreateAsyncScope())
+        {
+            var owner=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await owner.Database.ExecuteSqlInterpolatedAsync($"""UPDATE "IdentityMailboxOutbox" SET "LeaseUntil"=clock_timestamp()-interval '1 second' WHERE "Id"={notice.MessageId}""");
+            var recovered=await mailbox.ClaimAsync() ?? throw new Exception("Lost message after lease expiry.");
+            Check(recovered.MessageId==notice.MessageId && recovered.LeaseId!=notice.LeaseId,"expired lease recovered after worker loss");
+            await owner.Database.ExecuteSqlInterpolatedAsync($"""UPDATE "IdentityMailboxOutbox" SET "CreatedAt"=clock_timestamp()-interval '2 minutes', "ExpiresAt"=clock_timestamp()-interval '1 minute' WHERE "Id"={notice.MessageId}""");
+            Check(await mailbox.ExpireAsync()==1 && await mailbox.ClaimAsync() is null,"expired message purged and no longer claimable");
+            Check(!await mailbox.CompleteAsync(recovered.MessageId,recovered.LeaseId),"expired message cannot be acknowledged");
+            Check(await owner.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM \"IdentityMailboxOutbox\" WHERE \"Ciphertext\" IS NOT NULL").SingleAsync()==0,
+                "completed and expired records scrubbed of ciphertext");
+        }
+        // Idempotent enqueue and bounded retry exhaustion in a dedicated fixture transaction.
+        var duplicateId=Guid.NewGuid();
+        var duplicateSecret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        await using(var scope=app.Services.CreateAsyncScope())
+        {
+            var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var writer=scope.ServiceProvider.GetRequiredService<IAccountVerificationMailbox>();
+            var expires=DateTimeOffset.UtcNow.AddMinutes(5);
+            try{await writer.DeliverAsync(emailA,IdentityChallengeKind.VerifyEmail,duplicateId,duplicateSecret,expires,default);throw new Exception("Enqueue outside transaction.");}
+            catch(AccountMailboxUnavailableException){Console.WriteLine("PASS outbox rejects enqueue outside transaction");}
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await writer.DeliverAsync(emailA,IdentityChallengeKind.VerifyEmail,duplicateId,duplicateSecret,expires,default);
+            await writer.DeliverAsync(emailA,IdentityChallengeKind.VerifyEmail,duplicateId,Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),expires,default);
+            await tx.CommitAsync();
+        }
+        for(int attempt=1;attempt<=5;attempt++)
+        {
+            var pending=await mailbox.ClaimAsync() ?? throw new Exception("Expected retryable message.");
+            Check(pending.MessageId==duplicateId && pending.Secret==duplicateSecret,"duplicate enqueue preserves original payload");
+            Check(await mailbox.RetryAsync(pending.MessageId,pending.LeaseId),"bounded retry acknowledged");
+            await using var scope=adminApp.Services.CreateAsyncScope();
+            var owner=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await owner.Database.ExecuteSqlInterpolatedAsync($"""UPDATE "IdentityMailboxOutbox" SET "AvailableAt"=clock_timestamp()-interval '1 second' WHERE "Id"={duplicateId}""");
+        }
+        Check(await mailbox.ClaimAsync() is null,"five attempts exhaust retry budget");
         Console.WriteLine("PASS actual gated runtime host signup, verification, consent request binding, token, profile, logout and recovery");
     }
     finally
@@ -286,8 +404,9 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
         var db=cleanup.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Users.Where(u=>u.Email==emailA||u.Email==emailB).ExecuteDeleteAsync();
         await db.Roles.Where(r=>r.Id==roleId).ExecuteDeleteAsync();
+        await db.Database.ExecuteSqlRawAsync("""DELETE FROM "IdentityMailboxOutbox";""");
         NpgsqlConnection.ClearAllPools();
-        await db.Database.ExecuteSqlRawAsync("DROP OWNED BY ysuper_runtime_activation_ci; DROP ROLE ysuper_runtime_activation_ci;");
+        await db.Database.ExecuteSqlRawAsync("DROP OWNED BY ysuper_runtime_activation_ci; DROP ROLE ysuper_runtime_activation_ci; DROP OWNED BY ysuper_mailbox_operator; DROP ROLE ysuper_mailbox_operator;");
 
     }
     async Task<HttpResponseMessage> Post(HttpClient http,string path,object payload,bool wrongOrigin=false)

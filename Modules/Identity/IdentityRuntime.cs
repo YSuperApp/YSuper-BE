@@ -211,7 +211,12 @@ public sealed class IdentityRuntime : IDisposable
                     return;
                 }
             }
-            await next(context);
+            try { await next(context); }
+            catch (AccountMailboxUnavailableException) when (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                context.Response.Headers.CacheControl = "no-store";
+            }
         });
     }
 

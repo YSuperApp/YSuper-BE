@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-const source = await readFile(new URL('../Modules/Identity/IdentityInteractionPage.cs',import.meta.url),'utf8');
+const source = await readFile(new URL('../Modules/Identity/Endpoints/IdentityInteractionPage.cs',import.meta.url),'utf8');
 const script = source.split('public static IResult AccountScript()=>Results.Content("""')[1].split('""","text/javascript')[0];
 const specs={register:['email','password','displayName'],verify:['challengeId','secret','password'],resend:['email'],recovery:['email'],reset:['challengeId','secret','password']};
 function setup({status=202,fail=false,csrfOk=true,csrfPause}={}) {

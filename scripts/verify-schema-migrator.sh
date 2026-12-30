@@ -62,12 +62,12 @@ seed() { YSUPER_WEB_SEED_TARGET=ci-release dotnet run --project "$project" --con
 [[ "$(seed release-fixture-plan)" == "outcome=plan role=match client=match" ]]
 [[ "$(seed release-fixture-apply)" == "outcome=applied role=match client=match" ]]
 pg -U ysuper_schema_migrator -d ysuper <<'SQL'
-DO $ BEGIN
+DO $seed_check$ BEGIN
  IF (SELECT count(*) FROM "AspNetRoles")<>1 OR (SELECT count(*) FROM "OpenIddictApplications")<>1 OR
     EXISTS(SELECT 1 FROM "AspNetUsers") OR EXISTS(SELECT 1 FROM "AspNetUserRoles") OR
     EXISTS(SELECT 1 FROM "OpenIddictTokens") OR EXISTS(SELECT 1 FROM "OpenIddictAuthorizations")
  THEN RAISE EXCEPTION 'Unexpected restricted seed scope'; END IF;
-END $;
+END $seed_check$;
 SQL
 set +e
 result=$(YSUPER_WEB_SEED_TARGET=dev-release YSUPER_WEB_SEED_APPROVED_SHA=unapproved dotnet run --project "$project" --configuration Release --no-build -- release-apply 2>&1)

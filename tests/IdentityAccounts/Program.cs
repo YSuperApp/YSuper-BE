@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Security.Claims;
@@ -14,6 +17,46 @@ using YSuper_BE.Modules.Identity;
 
 if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
     throw new InvalidOperationException("Isolated CI fixture only.");
+// One in-process HTTP fixture; never contacts a provider or requires a credential.
+var sandboxConfig = new Dictionary<string,string?> {
+    ["IdentityServer:UserFlows:Enabled"] = "true",
+    ["IdentityServer:UserFlows:ClientId"] = "ysuper-web-dev",
+    ["IdentityServer:UserFlows:RedirectUri"] = "https://ysuper-fe-dev.vercel.app/api/auth-callback",
+    ["IdentityServer:UserFlows:TestEmails:0"] = "phase2-a@example.invalid",
+    ["IdentityServer:UserFlows:TestEmails:1"] = "phase2-b@example.invalid",
+    ["IdentityServer:UserFlows:MailboxMode"] = "MailtrapSandbox",
+    ["IdentityServer:UserFlows:Sandbox:Id"] = "123",
+    ["IdentityServer:UserFlows:Sandbox:ApiToken"] = "fixture-only"
+};
+var config = new ConfigurationBuilder().AddInMemoryCollection(sandboxConfig).Build();
+var sandboxSettings = IdentityHttpOptions.Load(config,new Uri("https://ysuper-be-dev.onrender.com/"))!;
+var handler = new FixtureSandboxHandler();
+using (var sandboxAdapter = new MailtrapSandboxMailbox(new HttpClient(handler),sandboxSettings,TimeProvider.System))
+{
+    var fixtureId = Guid.NewGuid();
+    var fixtureSecret = new string('a',64);
+    await sandboxAdapter.DeliverAsync("phase2-a@example.invalid",IdentityChallengeKind.VerifyEmail,fixtureId,
+        fixtureSecret,DateTimeOffset.UtcNow.AddMinutes(5),default);
+    using var payload = JsonDocument.Parse(handler.Body!);
+    Check(handler.Calls == 1 && handler.Uri == "https://sandbox.api.mailtrap.io/api/send/123" &&
+        handler.Auth == "Bearer fixture-only" && payload.RootElement.GetProperty("to")[0].GetProperty("email").GetString() ==
+        "phase2-a@example.invalid" && payload.RootElement.GetProperty("text").GetString()!.Contains(fixtureId.ToString("D")) &&
+        payload.RootElement.GetProperty("text").GetString()!.Contains(fixtureSecret),
+        "sandbox exact HTTPS endpoint and synthetic verification payload (no network)");
+    try {
+        await sandboxAdapter.NotifyPasswordChangedAsync("not-allowlisted@example.invalid",default);
+        throw new Exception("allowlist should reject");
+    } catch (AccountMailboxUnavailableException) { Check(handler.Calls==1,"sandbox rejects non-allowlisted recipient before HTTP"); }
+    handler.Status = HttpStatusCode.TooManyRequests;
+    try {
+        await sandboxAdapter.NotifyPasswordChangedAsync("phase2-b@example.invalid",default);
+        throw new Exception("sandbox transport rejection should be normalized");
+    } catch (AccountMailboxUnavailableException) { Check(handler.Calls==2,"sandbox provider failure sanitized, no automatic resend"); }
+}
+try {
+    IdentityHttpOptions.Load(config,new Uri("https://production.example.invalid/"));
+    throw new Exception("sandbox must reject other issuer");
+} catch (InvalidOperationException) { Check(true,"sandbox mode rejects non-DEV issuer"); }
 var services = new ServiceCollection();
 var revokeFault = new FixtureRevocationFault();
 services.AddLogging();
@@ -418,5 +461,22 @@ sealed class FixtureRevocationFault : DbCommandInterceptor
             && command.CommandText.Contains("\"OpenIddictTokens\"",StringComparison.Ordinal)
             && Interlocked.Exchange(ref armed,0)==1) throw new InvalidOperationException(Message);
         return base.NonQueryExecutingAsync(command,eventData,result,cancellationToken);
+    }
+}
+
+sealed class FixtureSandboxHandler : HttpMessageHandler
+{
+    public int Calls { get; private set; }
+    public string? Uri { get; private set; }
+    public string? Auth { get; private set; }
+    public string? Body { get; private set; }
+    public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        Calls++;
+        Uri = request.RequestUri?.AbsoluteUri;
+        Auth = request.Headers.Authorization?.ToString();
+        Body = await request.Content!.ReadAsStringAsync(ct);
+        return new HttpResponseMessage(Status) { Content = new StringContent("{\"success\":true}") };
     }
 }

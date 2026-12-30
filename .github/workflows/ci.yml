@@ -37,6 +37,8 @@ jobs:
       - run: dotnet build YSuper-BE.csproj --configuration Release --no-restore
       - name: Verify modular architecture boundaries
         run: node --test tests/architecture.test.mjs
+      - name: Verify disabled mini app catalog (isolated)
+        run: dotnet run --project tests/MiniAppCatalogVerification/MiniAppCatalogVerification.csproj --configuration Release
       - run: bash scripts/verify-foundation.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

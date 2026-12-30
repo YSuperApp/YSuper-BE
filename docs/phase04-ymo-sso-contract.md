@@ -31,3 +31,6 @@ Only YSuper-FE, YSuper-BE, YMo-FE-User, YMo-BE DEV; no Driver/Admin or real YMo 
 
 ## Implementation order
 YS-04-001 D-012 owner approval/confirm exact URLs and contract fixture; YS-04-002 registry and disabled launch; YS-04-003/004 scoped YMo-BE validation & ownership; YS-04-005 lease lifecycle; YS-04-006/007 FE launch + actual adapter; YS-04-008 exact DEV deploy + G4 real SSO. No deployment/activation before G3 and confirmed D-012.
+
+## Disabled catalog foundation (draft code)
+- A tiny immutable MiniApps domain/feature catalog has one YMo metadata entry with enabled=false. Exact case-sensitive slug and unknown/disabled launch denial only. No endpoints mounted, config, database, client IDs, redirects, tokens or secrets provisioned. A standalone dependency-free verification executable checks the public DTO and deny states; it is not G4 or real SSO. Keep draft unmerged until G3 + D-012 are resolved.

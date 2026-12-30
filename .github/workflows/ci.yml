@@ -242,3 +242,27 @@ jobs:
           done
           echo 'Exact revision not ready; do not claim deployment success.'
           exit 1
+      - name: Verify public DEV HTTPS boundary
+        run: |
+          host=ysuper-be-dev.onrender.com
+          path=/.well-known/ysuper-dev-transport
+          # Do not follow redirects. A forged client header must not make cleartext HTTP reach the probe.
+          code=$(curl -sS --max-time 20 -H 'X-Forwarded-Proto: https' -D "$RUNNER_TEMP/edge-headers" -o /dev/null -w '%{http_code}' "http://$host$path")
+          case "$code" in 301|302|307|308) ;; *) echo "HTTP redirect check failed ($code)"; exit 1;; esac
+          tr -d '\r' < "$RUNNER_TEMP/edge-headers" | grep -Eiq "^location: https://ysuper-be-dev\\.onrender\\.com/\\.well-known/ysuper-dev-transport$"
+          echo "PASS raw HTTP redirects to exact HTTPS host even with forged scheme header"
+          code=$(curl -sS --max-time 20 -o "$RUNNER_TEMP/edge-body" -w '%{http_code}' "https://$host$path")
+          if [[ "$code" = 404 ]]; then
+            echo 'Transport probe disabled; HTTP-to-HTTPS redirect PASS'
+            exit 0
+          fi
+          test "$code" = 200
+          python -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"status":"edge-preflight-ok"}' "$RUNNER_TEMP/edge-body"
+          code=$(curl -sS --max-time 20 -H 'X-Forwarded-Proto: http' -o "$RUNNER_TEMP/edge-body" -w '%{http_code}' "https://$host$path")
+          case "$code" in
+            400|403) echo "PASS forged HTTPS header rejected ($code)" ;;
+            200)
+              python -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"status":"edge-preflight-ok"}' "$RUNNER_TEMP/edge-body"
+              echo 'PASS provider terminates TLS and normalizes forged client scheme' ;;
+            *) echo "Unexpected forged HTTPS header result ($code)"; exit 1 ;;
+          esac

@@ -1,0 +1,33 @@
+{
+  "status": "proposed-not-enabled",
+  "version": 1,
+  "allIdentitiesSynthetic": true,
+  "client": "ymo-web-dev",
+  "audience": "ymo-api-dev",
+  "scope": "ymo.customer",
+  "canonicalIssuer": "https://ysuper-be-dev.onrender.com/",
+  "cases": [
+    {"id":"enabled-authenticated-A","host":"valid","registry":"enabled","subject":"synthetic-A","expected":"one-time-code-for-A"},
+    {"id":"guest","host":"guest","registry":"enabled","expected":"require-login"},
+    {"id":"disabled","host":"valid","registry":"disabled","expected":"deny"},
+    {"id":"wrong-origin","host":"valid","origin":"https://foreign.example.invalid","expected":"deny"},
+    {"id":"arbitrary-redirect","host":"valid","redirect":"https://foreign.example.invalid/callback","expected":"deny"},
+    {"id":"wrong-client","client":"unknown","expected":"deny"},
+    {"id":"wrong-audience","audience":"ysuper-api-dev","expected":"deny"},
+    {"id":"wrong-scope","scope":"profile.write","expected":"deny"},
+    {"id":"wrong-issuer","issuer":"https://foreign.example.invalid/","expected":"deny"},
+    {"id":"non-customer","role":"Admin","expected":"deny"},
+    {"id":"wrong-pkce","challenge":"not-bound","expected":"deny"},
+    {"id":"wrong-state","state":"not-bound","expected":"deny"},
+    {"id":"wrong-nonce","nonce":"not-bound","expected":"deny"},
+    {"id":"expired-code","codeState":"expired","expected":"deny"},
+    {"id":"replayed-code","codeState":"consumed","expected":"deny"},
+    {"id":"cross-account","hostSubject":"synthetic-A","requestedSubject":"synthetic-B","expected":"deny"},
+    {"id":"same-user-resume","hostSubject":"synthetic-A","leaseSubject":"synthetic-A","expected":"active"},
+    {"id":"different-user-resume","hostSubject":"synthetic-A","leaseSubject":"synthetic-B","expected":"deny"},
+    {"id":"host-revoked","host":"revoked","lease":"unexpired","expected":"deny"},
+    {"id":"host-unavailable","host":"unavailable","mutation":true,"expected":"deny"},
+    {"id":"legacy-dev-separate","mode":"dev","subject":"dev:synthetic","expected":"existing-dev-policy"},
+    {"id":"driver-admin-regression","scheme":"driver-or-admin","expected":"existing-policies-unchanged"}
+  ]
+}

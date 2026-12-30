@@ -1,6 +1,6 @@
 # Phase 04 — D-012 YMo DEV integration contract (draft, not enabled)
 
-Status: OWNER-APPROVED DEV scope / exact provider targets verified / G3 real DEV authenticated browser acceptance remains the release gate.
+Status: OWNER-APPROVED DEV scope / exact provider targets verified / G3 real DEV UAT PASS (run 52721214392, hosted job 163169379283; exact BE 0c9ecf68c7a94a5665b8951d0f9af0f38f3fa861). Registry metadata only can now be deployed to verified DEV, still not enabled for launch.
 Only YSuper-FE, YSuper-BE, YMo-FE-User, YMo-BE DEV; no Driver/Admin or real YMo production/standalone changes.
 
 ## Verified baselines (2026-12-30)
@@ -30,10 +30,10 @@ Only YSuper-FE, YSuper-BE, YMo-FE-User, YMo-BE DEV; no Driver/Admin or real YMo 
 - Contract tests: exact config/invalid origin/redirect/client/scope/aud/issuer/signature or introspection, invalid/reused/expired code, PKCE/state/nonce mismatch, CSRF, host logout/revocation/outage, account A/B isolation, refresh/restore and earlier YMo trip ownership/dev auth/Driver/Admin regression. Synthetic accounts only. No account linking by mutable identifier.
 
 ## Implementation order
-YS-04-001 D-012 owner approval/confirm exact URLs and contract fixture (verified); YS-04-002 registry and disabled launch; YS-04-003/004 scoped YMo-BE validation & ownership; YS-04-005 lease lifecycle; YS-04-006/007 FE launch + actual adapter; YS-04-008 exact DEV deploy + G4 real SSO. No deployment/activation before G3 and confirmed D-012.
+YS-04-001 D-012 owner approval/confirm exact URLs and contract fixture (verified); YS-04-002 registry and disabled launch; YS-04-003/004 scoped YMo-BE validation & ownership; YS-04-005 lease lifecycle; YS-04-006/007 FE launch + actual adapter; YS-04-008 exact DEV deploy + G4 real SSO. G3 and DEV protocol approval are complete. Metadata release may proceed; real SSO activation still requires integrated tests, exact targets, and credential/persistence review.
 
 ## Disabled catalog foundation (draft code)
-- A tiny immutable MiniApps domain/feature catalog has one YMo metadata entry with enabled=false. Exact case-sensitive slug and unknown/disabled launch denial only. No endpoints mounted, config, database, client IDs, redirects, tokens or secrets provisioned. A standalone dependency-free verification executable checks the public DTO and deny states; it is not G4 or real SSO. Keep draft unmerged until G3 is resolved.
+- A tiny immutable MiniApps domain/feature catalog has one YMo metadata entry with enabled=false. Exact case-sensitive slug and unknown/disabled launch denial only. Only metadata GET and always-denied launch POST mounted on the verified DEV edge; no new database, live client IDs, redirects, tokens or secrets provisioned. A standalone dependency-free verification executable checks the public DTO and deny states; it is not G4 or real SSO. G3 has been resolved; this increment mounts public metadata on exact DEV edge only. Do not enable launch or SSO before integrated implementation and G4 acceptance.
 
 ## Isolated executable contract
 The pure server-side predicates are executable: exact callback/client/issuer/audience/scope, S256 verifier, 60s code and 5m lease, parent absolute expiry, owner/session/Customer binding, consumed/revoked/unavailable denial. These are not the atomic storage transaction or authentication handlers; do not connect them directly to an untrusted HTTP payload. Persistent atomic consume, confidential service auth, live parent-session verification and YMo-side integration remain required. No new runtime DB role or secret is provisioned by this draft.

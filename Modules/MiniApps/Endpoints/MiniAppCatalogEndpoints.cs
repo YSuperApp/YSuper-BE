@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Routing;
 
 namespace YSuper_BE.Modules.MiniApps;
 
-/// <summary>Phase 04 registry transport. Deliberately not mounted in the app host until G3.
+/// <summary>Phase 04 registry transport. Mounted only on verified DEV host after G3.
 /// No launch can succeed until the real authenticated, session-bound exchange is implemented.</summary>
 public static class MiniAppCatalogEndpoints
 {

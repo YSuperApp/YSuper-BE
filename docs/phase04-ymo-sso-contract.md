@@ -34,3 +34,6 @@ YS-04-001 D-012 owner approval received; confirm exact URLs and contract fixture
 
 ## Disabled catalog foundation (draft code)
 - A tiny immutable MiniApps domain/feature catalog has one YMo metadata entry with enabled=false. Exact case-sensitive slug and unknown/disabled launch denial only. No endpoints mounted, config, database, client IDs, redirects, tokens or secrets provisioned. A standalone dependency-free verification executable checks the public DTO and deny states; it is not G4 or real SSO. Keep draft unmerged until G3 real DEV acceptance and exact D-012 configuration/contract are verified.
+
+## Registry HTTP transport (draft)
+- `MapDisabledMiniAppCatalog()` exposes public metadata GET `/api/mini-apps` and a uniformly denied POST `/api/mini-apps/{slug}/launch` in an isolated actual loopback HTTP fixture. Both known-disabled and unknown slugs deny without redirect; catalog is no-store and carries no confidential metadata. The application Program.cs intentionally does not mount these endpoints. No actual launch, client registration, service credential or DB changes; protected activation remains blocked by G3.

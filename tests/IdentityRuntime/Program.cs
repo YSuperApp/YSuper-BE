@@ -34,6 +34,70 @@ using YSuper.MailboxOperator;
 if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
     throw new InvalidOperationException("Isolated CI fixture only.");
 
+// Render-specific compatibility mode is opt-in, service locked and never
+// equivalent to global forwarded-header trust. Actual provider topology is a
+// separate deployment prerequisite; fixtures test the app-side exact guard.
+Check(RenderFreeDevEdge.Load(new ConfigurationBuilder().Build()) is null, "DEV edge defaults off");
+var edgeConfig = new Dictionary<string, string?>
+{
+    ["IdentityServer:RenderFreeEdge:Enabled"] = "true",
+    ["IdentityServer:RenderFreeEdge:ProbeEnabled"] = "true",
+    ["IdentityServer:Enabled"] = "false",
+    ["IdentityServer:Issuer"] = "https://ysuper-be-dev.onrender.com/",
+    ["RENDER_SERVICE_ID"] = "srv-dcp0q47lk1mc738f8njg",
+    ["RENDER_SERVICE_NAME"] = "ysuper-be-dev",
+    ["RENDER_SERVICE_TYPE"] = "web",
+    ["RENDER_EXTERNAL_HOSTNAME"] = "ysuper-be-dev.onrender.com",
+    ["RENDER_EXTERNAL_URL"] = "https://ysuper-be-dev.onrender.com",
+    ["RENDER_GIT_BRANCH"] = "dev"
+};
+Check(RenderFreeDevEdge.Load(Build(edgeConfig)) is not null, "exact DEV probe config accepted");
+foreach (var bad in new Dictionary<string,string>
+{
+    ["RENDER_SERVICE_ID"]="srv-other",
+    ["RENDER_SERVICE_NAME"]="other",
+    ["RENDER_SERVICE_TYPE"]="pserv",
+    ["RENDER_EXTERNAL_HOSTNAME"]="other.onrender.com",
+    ["RENDER_EXTERNAL_URL"]="http://ysuper-be-dev.onrender.com",
+    ["RENDER_GIT_BRANCH"]="main",
+    ["IdentityServer:Issuer"]="https://other.onrender.com/",
+    ["ASPNETCORE_FORWARDEDHEADERS_ENABLED"]="true",
+    ["FORWARDEDHEADERS_ENABLED"]="true",
+    ["IdentityServer:TrustedProxyAddresses:0"]="127.0.0.1",
+    ["IdentityServer:Enabled"]="true",
+    ["IdentityServer:RenderFreeEdge:Enabled"]="false"
+})
+{
+    var wrong = new Dictionary<string,string?>(edgeConfig) { [bad.Key]=bad.Value };
+    var rejected = false;
+    try { RenderFreeDevEdge.Load(Build(wrong)); }
+    catch (InvalidOperationException) { rejected = true; }
+    Check(rejected, "DEV edge rejects incompatible configuration: " + bad.Key);
+}
+
+DefaultHttpContext EdgeRequest(string host, string[]? proto)
+{
+    var http = new DefaultHttpContext();
+    http.Request.Host = new HostString(host);
+    http.Request.Scheme = "http";
+    http.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.10");
+    if (proto is not null) http.Request.Headers["X-Forwarded-Proto"] = new Microsoft.Extensions.Primitives.StringValues(proto);
+    http.Request.Headers["X-Forwarded-For"] = "203.0.113.9";
+    http.Request.Headers["X-Forwarded-Host"] = "untrusted.example.invalid";
+    return http;
+}
+var goodEdge = EdgeRequest("ysuper-be-dev.onrender.com", ["https"]);
+Check(RenderFreeDevEdge.TryApply(goodEdge.Request) && goodEdge.Request.IsHttps &&
+    goodEdge.Request.Host.Value == "ysuper-be-dev.onrender.com" &&
+    goodEdge.Connection.RemoteIpAddress.Equals(IPAddress.Parse("192.0.2.10")), "DEV edge only changes scheme, never host or remote address");
+foreach (var badProto in new string[]?[] { null, [], ["http"], ["https,http"], ["https","https"], ["HTTPS"], [" https"] })
+{
+    var badEdge = EdgeRequest("ysuper-be-dev.onrender.com", badProto);
+    Check(!RenderFreeDevEdge.TryApply(badEdge.Request) && !badEdge.Request.IsHttps, "DEV edge rejects missing/ambiguous/noncanonical scheme");
+}
+foreach (var badHost in new[] { "wrong.example.invalid", "ysuper-be-dev.onrender.com:80", "ysuper-be-dev.onrender.com.evil.example.invalid" })
+    Check(!RenderFreeDevEdge.TryApply(EdgeRequest(badHost, ["https"]).Request), "DEV edge rejects wrong authority");
+
 const string issuer = "https://127.0.0.1:5298/";
 const string insecure = "http://127.0.0.1:5299/";
 const string pg = "Host=127.0.0.1;Port=5432;Database=ysuper_ci;Username=ysuper_ci;Password=fixture_only_password";

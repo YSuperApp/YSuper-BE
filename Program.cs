@@ -38,6 +38,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseOpenIddict();
 });
 builder.Services.AddIdentityFoundation();
+var renderFreeEdge = RenderFreeDevEdge.Load(builder.Configuration);
 using var identityRuntime = IdentityRuntime.Load(builder.Configuration);
 identityRuntime?.Register(builder.Services);
 if (identityRuntime?.UserFlows is not null)
@@ -56,6 +57,7 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
 
 var app = builder.Build();
 
+renderFreeEdge?.Apply(app); // Explicit DEV-only provider edge, before OIDC scheme checks.
 identityRuntime?.ApplyTransportBoundary(app); // Before HTTPS handling and authentication.
 app.UseExceptionHandler();
 app.UseStatusCodePages();

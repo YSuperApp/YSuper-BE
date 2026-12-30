@@ -9,8 +9,9 @@ SQL
 docker exec -i "$CI_POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U ysuper_migration_ci -d ysuper_migration_ci < artifacts/migrations/reviewed-base.sql >/dev/null
 export YSUPER_MIGRATION_CONNECTION='Host=127.0.0.1;Port=5432;Database=ysuper_migration_ci;Username=ysuper_migration_ci;Password=fixture_migrator_only;SSL Mode=Disable'
 export YSUPER_MIGRATION_EXPECTED_HOST=127.0.0.1 YSUPER_MIGRATION_EXPECTED_DATABASE=ysuper_migration_ci YSUPER_MIGRATION_EXPECTED_ROLE=ysuper_migration_ci
-dotnet bin/Release/net10.0/YSuper-BE.dll --migrate-check
+if dotnet bin/Release/net10.0/YSuper-BE.dll --migrate-check; then echo 'Pending Phase04 schema unexpectedly accepted'; exit 1; fi
 dotnet bin/Release/net10.0/YSuper-BE.dll --migrate
+dotnet bin/Release/net10.0/YSuper-BE.dll --migrate-check
 dotnet bin/Release/net10.0/YSuper-BE.dll --migrate
 # Wrong destination and wrong role must stop before connecting.
 if YSUPER_MIGRATION_EXPECTED_DATABASE=wrong dotnet bin/Release/net10.0/YSuper-BE.dll --migrate; then exit 1; fi

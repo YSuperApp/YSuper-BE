@@ -42,6 +42,10 @@ jobs:
       - run: bash scripts/verify-foundation.sh
         env:
           CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Verify D-012 actual PostgreSQL atomic SSO code store (isolated)
+        run: dotnet run --project tests/MiniAppStorageVerification/MiniAppStorageVerification.csproj --configuration Release
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - name: Verify real portable one-shot migration runner on disposable PostgreSQL
         run: bash scripts/verify-migration-runner.sh
         env:
@@ -334,4 +338,3 @@ jobs:
           YSUPER_MAILTRAP_ACCOUNT: ${{ vars.YSUPER_MAILTRAP_ACCOUNT }}
           YSUPER_MAILTRAP_VIEWER_TOKEN: ${{ secrets.YSUPER_MAILTRAP_VIEWER_TOKEN }}
         run: node tests/HostedDevUat/run.mjs
-

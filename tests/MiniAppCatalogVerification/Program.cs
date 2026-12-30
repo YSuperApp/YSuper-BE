@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using YSuper_BE.Modules.Identity;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using YSuper_BE.Modules.MiniApps;
@@ -97,3 +99,17 @@ Check(!Active(lease,host,now,revoked:true), "local revocation");
 Check(!Active(lease,host,now,service:false), "service auth mandatory");
 Check(!Active(lease,null,now), "no authority fail closed");
 Console.WriteLine("PASS isolated D-012 DEV contract checks (not persistence, not deployed SSO)");
+
+var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>()).Build();
+Check(DevMiniAppBridgeOptions.Load(config,false,null,false) is null,"disabled default without key");
+var settings=new IdentityHttpOptions(new Uri(DevSsoContract.Issuer),"ysuper-web-dev",
+    new Uri(DevSsoContract.HostOrigin+"/api/auth-callback"),new[]{"synthetic@example.invalid"});
+var key=DevSsoGrantRepository.NewOpaque();
+var enabled=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+    ["MiniApps:YMoDev:Enabled"]="true",["MiniApps:YMoDev:ServiceKey"]=key}).Build();
+foreach(var edge in new[]{false,true}){
+ if(edge){using var bridge=DevMiniAppBridgeOptions.Load(enabled,true,settings,true);Check(bridge is not null,"exact edge permits opt-in");}
+ else{bool failed=false;try{using var bridge=DevMiniAppBridgeOptions.Load(enabled,false,settings,true);}catch(InvalidOperationException){failed=true;}Check(failed,"wrong edge denied");}
+}
+bool missingVault=false;try{using var bridge=DevMiniAppBridgeOptions.Load(enabled,true,settings,false);}catch(InvalidOperationException){missingVault=true;}Check(missingVault,"no vault denied");
+Console.WriteLine("PASS D-012 bridge disabled/default, exact DEV opt-in and missing-vault denial");

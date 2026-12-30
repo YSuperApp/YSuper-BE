@@ -8,12 +8,12 @@ namespace YSuper_BE.Modules.MiniApps;
 /// No launch can succeed until the real authenticated, session-bound exchange is implemented.</summary>
 public static class MiniAppCatalogEndpoints
 {
-    public static void MapDisabledMiniAppCatalog(this IEndpointRouteBuilder routes)
+    public static void MapDisabledMiniAppCatalog(this IEndpointRouteBuilder routes,bool enabled=false)
     {
         routes.MapGet("/api/mini-apps", (HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Ok(MiniAppCatalog.List());
+            return Results.Ok(MiniAppCatalog.List().Select(x=>x with {Enabled=enabled}).ToArray());
         });
 
         routes.MapPost("/api/mini-apps/{slug}/launch", (HttpContext context, string slug) =>

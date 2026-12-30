@@ -48,6 +48,9 @@ sha256sum "$work/mailbox.sql"
 "$work/tools/dotnet-ef" migrations script 20261229010000_IdentityMailboxOutbox 20261229023000_IdentityWebSessionVault --idempotent --no-build --configuration Release --output "$work/web-session.sql"
 test -s "$work/web-session.sql"
 sha256sum "$work/web-session.sql"
+"$work/tools/dotnet-ef" migrations script 20261229023000_IdentityWebSessionVault 20261230094000_MiniAppSsoGrantStore --idempotent --no-build --configuration Release --output "$work/miniapp-grant.sql"
+test -s "$work/miniapp-grant.sql"
+sha256sum "$work/miniapp-grant.sql"
 # Verify the exact generated script in this job's isolated service container,
 # not just EF database update. A second apply checks idempotency.
 [[ "${CI_POSTGRES_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ]] || { echo 'Missing CI PostgreSQL service container'; exit 1; }
@@ -112,10 +115,12 @@ mkdir -p "$artifact"
 cp "$work/baseline.sql" "$artifact/baseline.sql"
 cp "$work/mailbox.sql" "$artifact/mailbox.sql"
 cp "$work/web-session.sql" "$artifact/web-session.sql"
+cp "$work/miniapp-grant.sql" "$artifact/miniapp-grant.sql"
+cp scripts/miniapp-grants-dev.sql "$artifact/miniapp-grants-dev.sql"
 cp "$work/reviewed-base.sql" "$artifact/reviewed-base.sql"
 cp scripts/web-session-grants-dev.sql "$artifact/web-session-grants-dev.sql"
 git rev-parse HEAD > "$artifact/source-commit.txt"
 printf '%s\n' "$version" > "$artifact/ef-tool-version.txt"
-(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql reviewed-base.sql web-session-grants-dev.sql > SHA256SUMS)
+(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql reviewed-base.sql web-session-grants-dev.sql miniapp-grant.sql miniapp-grants-dev.sql > SHA256SUMS)
 echo 'PASS: application info, live, unready before migration, idempotent SQL apply, ready after migration, permitted/denied CORS and preflight' 
 

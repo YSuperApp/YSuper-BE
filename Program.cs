@@ -41,6 +41,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddIdentityFoundation();
 var renderFreeEdge = RenderFreeDevEdge.Load(builder.Configuration);
 using var identityRuntime = IdentityRuntime.Load(builder.Configuration);
+using var miniAppBridge = DevMiniAppBridgeOptions.Load(builder.Configuration,renderFreeEdge is not null,identityRuntime?.UserFlows,identityRuntime?.WebVault is not null);
 identityRuntime?.Register(builder.Services);
 if (identityRuntime?.UserFlows is not null)
 {
@@ -84,7 +85,8 @@ identityRuntime?.MapUserFlows(app);
 // G3 hosted DEV UAT passed. Expose only public disabled catalog on the verified DEV host.
 // Actual launch and SSO remain disabled; no new runtime credentials or data privileges.
 if (renderFreeEdge is not null && identityRuntime is not null)
-    app.MapDisabledMiniAppCatalog();
+    app.MapDisabledMiniAppCatalog(miniAppBridge is not null);
+if (miniAppBridge is not null) DevMiniAppBridge.Map(app,miniAppBridge);
 app.MapControllers();
 var revision = Environment.GetEnvironmentVariable("RENDER_GIT_COMMIT") ??
     Environment.GetEnvironmentVariable("YSUPER_RELEASE_SHA");

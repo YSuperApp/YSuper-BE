@@ -281,7 +281,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && contains(github.event.head_commit.message, '[dev-uat]')
     needs: release-dev
     name: hosted-uat-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: dev-uat
     permissions:

@@ -104,8 +104,10 @@ async function edit(record,value){
 try{
   const ready=await fetch(BE+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(30000)});
   check(ready.ok&&ready.headers.get('X-YSuper-Revision')===sha);
+  stage='read-only sandbox access';
   const mailbox=makeMailbox({account:process.env.YSUPER_MAILTRAP_ACCOUNT,token:process.env.YSUPER_MAILTRAP_VIEWER_TOKEN});
   await mailbox.baseline(); // access must be proven before mutating either test account
+  stage='Chromium launch';
   const require=createRequire(resolve(process.env.YSUPER_UAT_BROWSER_DIR,'package.json'));
   const {chromium}=require('playwright');
   browser=await chromium.launch({headless:true});

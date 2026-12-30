@@ -51,6 +51,32 @@ foreach (var slug in new[] { "ymo", "YMO", "missing", "%20ymo", "ymo%2Fother" })
 await app.StopAsync();
 Console.WriteLine("PASS actual loopback HTTP catalog; all launch variants deny; no redirect or sensitive fields");
 
+// Exercise the actual route middleware against ASP.NET's case-insensitive literal routing.
+// An anonymous exact enabled endpoint is a 401; unknown/case/slash variants are still 404.
+var enabledBuilder = WebApplication.CreateBuilder();
+enabledBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+await using (var enabledApp = enabledBuilder.Build())
+{
+    DevMiniAppBridge.UseCanonicalRoutes(enabledApp);
+    enabledApp.MapDisabledMiniAppCatalog(true);
+    enabledApp.MapPost("/api/mini-apps/ymo/launch", () => Microsoft.AspNetCore.Http.Results.Unauthorized());
+    await enabledApp.StartAsync();
+    using var enabledClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        { BaseAddress = new Uri(enabledApp.Urls.Single()) };
+    using (var exact = await enabledClient.PostAsJsonAsync("/api/mini-apps/ymo/launch", new { probe = true }))
+    {
+        Check(exact.StatusCode == HttpStatusCode.Unauthorized && exact.Headers.Location is null, "enabled exact guest denied");
+    }
+    foreach (var path in new[] { "/api/mini-apps/YMO/launch", "/api/mini-apps/missing/launch",
+        "/API/mini-apps/ymo/launch", "/api/mini-apps/ymo/LAUNCH", "/api/mini-apps/ymo/launch/" })
+    {
+        using var response = await enabledClient.PostAsJsonAsync(path, new { probe = true });
+        Check(response.StatusCode == HttpStatusCode.NotFound && response.Headers.Location is null, "noncanonical path denied before authentication");
+    }
+    await enabledApp.StopAsync();
+}
+Console.WriteLine("PASS canonical enabled launch route: exact guest 401, noncanonical variants 404, no redirect");
+
 // RFC 7636 Appendix B public demonstration vector; no live credentials.
 const string verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const string challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";

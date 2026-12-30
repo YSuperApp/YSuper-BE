@@ -37,7 +37,7 @@ jobs:
       - run: dotnet build YSuper-BE.csproj --configuration Release --no-restore
       - name: Verify modular architecture boundaries
         run: node --test tests/architecture.test.mjs
-      - name: Verify disabled mini app catalog (isolated)
+      - name: Verify isolated D-012 DEV catalog and SSO contract
         run: dotnet run --project tests/MiniAppCatalogVerification/MiniAppCatalogVerification.csproj --configuration Release
       - run: bash scripts/verify-foundation.sh
         env:
@@ -61,6 +61,15 @@ jobs:
       - name: Verify domain profile ownership and session lifecycle (isolated PG)
         run: |
           dotnet run --project tests/IdentityServices/IdentityServices.csproj --configuration Release
+      - name: Verify hosted DEV UAT isolated mailbox parser and runtime guard
+        run: |
+          node --test tests/HostedDevUat/mailbox.test.mjs
+          node --check tests/HostedDevUat/run.mjs
+          set +e
+          node tests/HostedDevUat/run.mjs
+          code=$?
+          set -e
+          test "$code" = 2
       - name: Verify embedded account UI script (Node VM)
         run: node --test tests/account-ui-script.test.mjs
       - name: Verify gated HTTPS OIDC discovery and encrypted Data Protection rotation
@@ -268,3 +277,43 @@ jobs:
               echo 'PASS provider terminates TLS and normalizes forged client scheme' ;;
             *) echo "Unexpected forged HTTPS header result ($code)"; exit 1 ;;
           esac
+
+  # Owner-requested opt-in only. No live UAT in pull requests, and no DB/deploy secrets here.
+  hosted-uat-dev:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && contains(github.event.head_commit.message, '[dev-uat]')
+    needs: release-dev
+    name: hosted-uat-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dev-uat
+    permissions:
+      contents: read
+    concurrency:
+      group: ysuper-hosted-uat-dev
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify live test scope before installing browser
+        run: |
+          test "$GITHUB_REPOSITORY" = YSuperApp/YSuper-BE
+          test "$GITHUB_REF" = refs/heads/dev
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$(git ls-remote origin refs/heads/dev | cut -f1)" = "$GITHUB_SHA"
+      - name: Install pinned Playwright in disposable test directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/ysuper-dev-uat"
+          printf '{"name":"ysuper-dev-uat","private":true}\n' > "$RUNNER_TEMP/ysuper-dev-uat/package.json"
+          npm install --prefix "$RUNNER_TEMP/ysuper-dev-uat" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/ysuper-dev-uat/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run real synthetic-account browser UAT
+        env:
+          YSUPER_DEV_UAT: 'true'
+          YSUPER_UAT_BROWSER_DIR: ${{ runner.temp }}/ysuper-dev-uat
+          YSUPER_MAILTRAP_ACCOUNT: ${{ vars.YSUPER_MAILTRAP_ACCOUNT }}
+          YSUPER_MAILTRAP_VIEWER_TOKEN: ${{ secrets.YSUPER_MAILTRAP_VIEWER_TOKEN }}
+        run: node tests/HostedDevUat/run.mjs

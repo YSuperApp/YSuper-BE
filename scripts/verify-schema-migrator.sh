@@ -55,7 +55,7 @@ SQL
 # Review candidate scoped grant only against isolated fixture, not Neon.
 pg -U ysuper_schema_migrator -d ysuper < scripts/miniapp-grants-dev.sql
 pg -U ysuper_runtime -d ysuper <<'SQL'
-DO $ BEGIN
+DO $$ BEGIN
  IF NOT has_table_privilege(current_user,'public."MiniAppSsoGrants"','SELECT')
     OR NOT has_column_privilege(current_user,'public."MiniAppSsoGrants"','CodeDigest','INSERT')
     OR NOT has_column_privilege(current_user,'public."MiniAppSsoGrants"','LeaseDigest','UPDATE')
@@ -65,7 +65,7 @@ DO $ BEGIN
     OR has_table_privilege(current_user,'public."MiniAppSsoGrants"','DELETE,TRUNCATE,TRIGGER')
     OR has_schema_privilege(current_user,'public','CREATE')
  THEN RAISE EXCEPTION 'D-012 runtime scope mismatch'; END IF;
-END $;
+END $$;
 SQL
 # Seed with the actual restricted table-owning fixture login, not a superuser.
 project=tools/IdentityWebSeed/IdentityWebSeed.csproj

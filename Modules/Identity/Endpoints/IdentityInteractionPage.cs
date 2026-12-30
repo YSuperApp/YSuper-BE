@@ -112,6 +112,9 @@ public static class IdentityInteractionPage
     public static IResult Consent(HttpContext http,OpenIddictRequest oidc,string csrf,string proof)
     {
         Headers(http, new Uri(oidc.RedirectUri!).GetLeftPart(UriPartial.Authority));
+        // A native same-origin POST under no-referrer sends Origin: null in browsers.
+        // Keep the exact Origin and antiforgery checks; send only an HTTPS origin, never path/query.
+        http.Response.Headers["Referrer-Policy"]="strict-origin";
         var fields=new Dictionary<string,string?> {
             ["client_id"]=oidc.ClientId,["redirect_uri"]=oidc.RedirectUri,["response_type"]=oidc.ResponseType,
             ["response_mode"]=oidc.ResponseMode,["scope"]=oidc.Scope,["state"]=oidc.State,["nonce"]=oidc.Nonce,

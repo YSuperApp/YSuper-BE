@@ -130,6 +130,8 @@ async function login(bff,email,password,display,negative) {
   const consent=await visit(authorize.href,{headers:{accept:'text/html'}});
   const html=await consent.text();
   check(consent.ok&&html.includes('value="approve"')&&html.includes('value="deny"')&&consent.headers.has('content-security-policy'),'actual consent UI');
+  // A real HTML form POST needs its exact Origin. The old no-referrer policy yields null.
+  check(consent.headers.get('referrer-policy')==='strict-origin','native consent sends origin only, no path/query');
   const fields=new URLSearchParams();
   for(const m of html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g))fields.append(unescapeHTML(m[1]),unescapeHTML(m[2]));
   for(const [k,v] of authorize.searchParams)check(fields.get(k)===v,'consent exact request parameter '+k);
@@ -138,6 +140,7 @@ async function login(bff,email,password,display,negative) {
   const submit=(f,origin=issuer.origin)=>visit(ISSUER+'connect/authorize',{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},body:f});
   if(negative){
     check(!codeLocation(await submit(fields,'https://wrong.example.invalid')),'cross-origin consent denied');
+    check(!codeLocation(await submit(fields,'null')),'opaque-origin consent denied');
     const wrong=new URLSearchParams(fields);wrong.set('nonce','changed-nonce');
     check(!codeLocation(await submit(wrong)),'changed consent nonce denied');
   }

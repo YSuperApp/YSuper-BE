@@ -24,7 +24,7 @@ public static class IdentityInteractionPage
           <label for="password">Mật khẩu</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
           <button type="submit" id="submit" disabled>Đăng nhập</button>
           <p id="status" role="status" aria-live="polite">Đang chuẩn bị bảo mật…</p>
-          </form><p><a href="/identity/account">Đăng ký, xác minh hoặc khôi phục tài khoản DEV</a></p><noscript>Vui lòng bật JavaScript để thực hiện đăng nhập an toàn.</noscript>
+          </form><nav aria-label="Hỗ trợ đăng nhập"><a href="/identity/account?flow=register">Tạo tài khoản</a><a href="/identity/account?flow=verify">Xác minh email</a><a href="/identity/account?flow=recovery">Quên mật khẩu?</a></nav><noscript>Vui lòng bật JavaScript để thực hiện đăng nhập an toàn.</noscript>
           """,true),"text/html; charset=utf-8",Encoding.UTF8);
     }
     // Separate account page, no authorization request parameters are copied or accepted.
@@ -33,15 +33,22 @@ public static class IdentityInteractionPage
     {
         Headers(http);
         var profile=E(callback.GetLeftPart(UriPartial.Authority)+"/profile");
+        // Presentation-only flow selector. Never copy query values into forms or redirect targets.
+        var requested=http.Request.Query["flow"];
+        var flow=requested.Count==1 && (requested[0] is "verify" or "recovery") ? requested[0] : "register";
+        var registerOpen=flow=="register"?" open":"";
+        var verifyOpen=flow=="verify"?" open":"";
+        var recoveryOpen=flow=="recovery"?" open":"";
         var body=$"""
           <p>Dành riêng cho tài khoản DEV được cấp quyền. Mã xác minh và khôi phục chỉ nhận qua hộp thư thử nghiệm riêng của dự án.</p>
-          <details open><summary>Đăng ký</summary>
+          <nav aria-label="Tài khoản"><a href="/identity/account?flow=register">Tạo tài khoản</a><a href="/identity/account?flow=verify">Xác minh email</a><a href="/identity/account?flow=recovery">Quên mật khẩu</a></nav>
+          <details id="register-panel"{registerOpen}><summary>Đăng ký</summary>
           <form id="register" method="post" action="/identity/register"><fieldset disabled>
           <label for="register-name">Tên hiển thị</label><input id="register-name" name="displayName" maxlength="80" autocomplete="name" required>
           <label for="register-email">Email thử nghiệm</label><input id="register-email" name="email" type="email" maxlength="254" autocomplete="username" required>
           <label for="register-password">Mật khẩu (ít nhất 12 ký tự)</label><input id="register-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
           <button type="submit">Tạo tài khoản</button></fieldset><p role="status" aria-live="polite"></p></form></details>
-          <details><summary>Xác minh email</summary>
+          <details id="verify-panel"{verifyOpen}><summary>Xác minh email</summary>
           <form id="verify" method="post" action="/identity/verify"><fieldset disabled>
           <label for="verify-id">Mã giao dịch xác minh</label><input id="verify-id" name="challengeId" maxlength="36" autocomplete="off" required>
           <label for="verify-secret">Mã xác minh riêng</label><input id="verify-secret" name="secret" type="password" maxlength="256" autocomplete="one-time-code" required>
@@ -50,7 +57,7 @@ public static class IdentityInteractionPage
           <form id="resend" method="post" action="/identity/resend"><fieldset disabled>
           <label for="resend-email">Email thử nghiệm</label><input id="resend-email" name="email" type="email" maxlength="254" autocomplete="username" required>
           <button class="secondary" type="submit">Yêu cầu gửi lại mã</button></fieldset><p role="status" aria-live="polite"></p></form></details>
-          <details><summary>Quên mật khẩu</summary>
+          <details id="recovery-panel"{recoveryOpen}><summary>Quên mật khẩu</summary>
           <form id="recovery" method="post" action="/identity/recovery"><fieldset disabled>
           <label for="recovery-email">Email thử nghiệm</label><input id="recovery-email" name="email" type="email" maxlength="254" autocomplete="username" required>
           <button type="submit">Yêu cầu mã khôi phục</button></fieldset><p role="status" aria-live="polite"></p></form>
@@ -187,11 +194,11 @@ public static class IdentityInteractionPage
         ""","text/javascript; charset=utf-8",Encoding.UTF8);
     public static IResult Style()=>Results.Content("""
         :root{color-scheme:light;font-family:system-ui,sans-serif;color:#17193d;background:#f3f5ff}
-        *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px}
-        main{background:#fff;border-radius:24px;padding:clamp(22px,5vw,40px);width:min(100%,460px);box-shadow:0 12px 50px #202a6220}
-        .brand{font-size:24px;font-weight:850;color:#2859ee}h1{font-size:1.65rem}p,li{line-height:1.6;color:#4c5270}
+        *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:clamp(12px,4vw,28px);background:linear-gradient(145deg,#eaf0ff,#f4edff 55%,#f7f8ff)}
+        main{background:#fff;border-radius:24px;padding:clamp(18px,5vw,40px);width:min(100%,480px);min-width:0;box-shadow:0 12px 50px #202a6218;border:1px solid #e5e8f6}
+        .brand{font-size:25px;font-weight:850;letter-spacing:-.7px;color:#0754ff}h1{font-size:clamp(1.4rem,5vw,1.75rem);margin:18px 0 8px}p,li{line-height:1.6;color:#4c5270}
         label{display:block;font-weight:650;margin-top:16px}input,button{font:inherit;width:100%;min-height:48px;border-radius:12px;margin-top:8px;padding:12px}
         input{border:1px solid #a9afc6}button{border:0;background:#2859ee;color:white;font-weight:700;cursor:pointer;margin-top:18px}
-        fieldset{padding:0;margin:0;border:0;min-width:0}details{border-top:1px solid #e3e7f4;padding:14px 0}summary{font-weight:700;cursor:pointer}a{color:#234ab8;text-underline-offset:3px}button.secondary{background:#eef1ff;color:#234ab8}button:disabled{opacity:.5;cursor:wait}button:focus-visible,input:focus-visible{outline:3px solid #69a1ff;outline-offset:2px}
+        fieldset{padding:0;margin:0;border:0;min-width:0}details{border-top:1px solid #e3e7f4;padding:14px 0}summary{font-weight:700;cursor:pointer;min-height:44px;display:list-item;padding:10px 0}a{color:#234ab8;text-underline-offset:3px}nav{display:flex;flex-wrap:wrap;gap:6px 12px;margin:12px 0 18px}nav a{display:inline-flex;align-items:center;min-height:44px;font-size:.875rem;font-weight:650}p[role=status]{min-height:1.3em;overflow-wrap:anywhere}button.secondary{background:#eef1ff;color:#234ab8}button:disabled{opacity:.5;cursor:wait}button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #69a1ff;outline-offset:2px}
         ""","text/css; charset=utf-8",Encoding.UTF8);
 }

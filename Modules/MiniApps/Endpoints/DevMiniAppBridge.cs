@@ -108,7 +108,7 @@ public static class DevMiniAppBridge
                 input.Client!,input.Redirect!,input.Method!,input.Challenge!,input.State!,input.Nonce!,DateTimeOffset.UtcNow,ct);
             if(raw is null)return Results.BadRequest();await tx.CommitAsync(ct);
             return Results.Ok(new{code=raw,state=input.State});
-        })).RequireAuthorization("ysuper-bound-user").DisableCors();
+        })).RequireAuthorization("ysuper-bound-user").WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
         app.MapPost(Base+"/exchange",(HttpContext http,AppDbContext db,SessionTokenBindingService binding,IdentityAccessPolicy access,
             IOpenIddictAuthorizationManager auths,IOpenIddictApplicationManager apps)=>Safe(async()=>{
             if(!Boundary(http))return Results.BadRequest();if(!Service(http,settings))return Results.Unauthorized();
@@ -121,7 +121,7 @@ public static class DevMiniAppBridge
             if(lease is null)return Results.BadRequest();await tx.CommitAsync(ct);
             return Results.Ok(new{accessToken=lease.Value.Raw,tokenType="Bearer",expiresAt=lease.Value.ExpiresAt,
                 identity=new{issuer=DevSsoContract.Issuer,subject=row.Parent.UserId.ToString("D")}});
-        })).DisableCors();
+        })).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
         app.MapPost(Base+"/introspect",(HttpContext http,AppDbContext db,SessionTokenBindingService binding,IdentityAccessPolicy access,
             IOpenIddictAuthorizationManager auths,IOpenIddictApplicationManager apps)=>Safe(async()=>{
             if(!Boundary(http))return Results.BadRequest();if(!Service(http,settings))return Results.Unauthorized();
@@ -136,7 +136,7 @@ public static class DevMiniAppBridge
             await tx.CommitAsync(ct);
             return Results.Ok(new{active=true,iss=DevSsoContract.Issuer,sub=latest.Parent.UserId.ToString("D"),role="Customer",
                 client=DevSsoContract.Client,aud=DevSsoContract.Audience,scope=DevSsoContract.Scope,expiresAt=latest.LeaseExpiresAt});
-        })).DisableCors();
+        })).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
         app.MapPost(Base+"/revoke",(HttpContext http,AppDbContext db)=>Safe(async()=>{
             if(!Boundary(http))return Results.BadRequest();if(!Service(http,settings))return Results.Unauthorized();
             var input=await http.Request.ReadFromJsonAsync<LeaseInput>(Json,http.RequestAborted);
@@ -145,6 +145,6 @@ public static class DevMiniAppBridge
             var row=await store.FindLeaseAsync(input.Lease,ct);
             if(row is not null){await store.RevokeLeaseAsync(row,DateTimeOffset.UtcNow,ct);await tx.CommitAsync(ct);}
             return Results.NoContent();
-        })).DisableCors();
+        })).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
     }
 }

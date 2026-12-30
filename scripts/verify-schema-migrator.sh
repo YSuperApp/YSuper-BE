@@ -51,6 +51,30 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'Fixture data/schema changed'; END IF;
 END $$;
 SQL
+# Seed with the actual restricted table-owning fixture login, not a superuser.
+project=tools/IdentityWebSeed/IdentityWebSeed.csproj
+dotnet build "$project" --configuration Release
+seed() { YSUPER_WEB_SEED_TARGET=ci-release dotnet run --project "$project" --configuration Release --no-build -- "$1"; }
+[[ "$(seed release-fixture-plan)" == "outcome=plan role=missing client=missing" ]]
+[[ "$(pg -U ysuper_schema_migrator -d ysuper -tA -c 'SELECT count(*) FROM "AspNetRoles"')" == 0 ]]
+[[ "$(pg -U ysuper_schema_migrator -d ysuper -tA -c 'SELECT count(*) FROM "OpenIddictApplications"')" == 0 ]]
+[[ "$(seed release-fixture-apply)" == "outcome=applied role=created client=created" ]]
+[[ "$(seed release-fixture-plan)" == "outcome=plan role=match client=match" ]]
+[[ "$(seed release-fixture-apply)" == "outcome=applied role=match client=match" ]]
+pg -U ysuper_schema_migrator -d ysuper <<'SQL'
+DO $ BEGIN
+ IF (SELECT count(*) FROM "AspNetRoles")<>1 OR (SELECT count(*) FROM "OpenIddictApplications")<>1 OR
+    EXISTS(SELECT 1 FROM "AspNetUsers") OR EXISTS(SELECT 1 FROM "AspNetUserRoles") OR
+    EXISTS(SELECT 1 FROM "OpenIddictTokens") OR EXISTS(SELECT 1 FROM "OpenIddictAuthorizations")
+ THEN RAISE EXCEPTION 'Unexpected restricted seed scope'; END IF;
+END $;
+SQL
+set +e
+result=$(YSUPER_WEB_SEED_TARGET=dev-release YSUPER_WEB_SEED_APPROVED_SHA=unapproved dotnet run --project "$project" --configuration Release --no-build -- release-apply 2>&1)
+code=$?
+set -e
+[[ "$code" == 2 && "$result" == "outcome=release-target" ]]
+echo 'PASS restricted schema owner seed plan/read-only, create-only, idempotence, no users/tokens, unapproved release denial'
 # These names are shared by later isolated fixtures; remove only our temporary CI database/roles.
 pg -U ysuper_ci -d ysuper_ci <<'SQL'
 DROP DATABASE ysuper;

@@ -79,7 +79,7 @@ await using (var seed = Build(db))
         ClientId=clientId,ClientType=ClientTypes.Public,ConsentType=ConsentTypes.Explicit,
         RedirectUris={new Uri(callback)},
         Permissions={Permissions.Endpoints.Authorization,Permissions.Endpoints.Token,Permissions.GrantTypes.AuthorizationCode,
-            Permissions.GrantTypes.RefreshToken,Permissions.ResponseTypes.Code,Permissions.Prefixes.Scope+IdentityAccessPolicy.ReadProfile},
+            Permissions.GrantTypes.RefreshToken,Permissions.ResponseTypes.Code,Permissions.Prefixes.Scope+IdentityAccessPolicy.ReadProfile,Permissions.Prefixes.Scope+IdentityAccessPolicy.WriteProfile},
         Requirements={Requirements.Features.ProofKeyForCodeExchange}
     });
     async Task Seed(string email,string password,string display)

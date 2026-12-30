@@ -168,7 +168,8 @@ jobs:
   # Disabled by default. Enable only after protected dev-release environment, scoped
   # migration credential, exact DEV host, hook and Render Auto-Deploy OFF are confirmed.
   release-dev:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.YSUPER_DEV_RELEASE_ENABLED == 'true' && vars.YSUPER_DEV_PREFLIGHT_ENABLED != 'true'
+    # Explicit release opt-in takes precedence; preflight excludes enabled release.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && vars.YSUPER_DEV_RELEASE_ENABLED == 'true'
     needs: verify
     name: release-dev
     runs-on: ubuntu-latest

@@ -24,7 +24,7 @@ namespace YSuper_BE.Modules.Identity;
 
 // Separate opt-in below discovery; injection of an approved isolated mailbox is mandatory.
 // No client or role is auto-provisioned. No secrets, callback or client inferred from headers/JSON.
-public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect,IReadOnlyList<string> TestEmails, bool DurableMailbox = false)
+public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect,IReadOnlyList<string> TestEmails, bool DurableMailbox = false, MailtrapSandboxOptions? SandboxMailbox = null)
 {
     public static IdentityHttpOptions? Load(IConfiguration configuration,Uri issuer)
     {
@@ -44,8 +44,18 @@ public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect
                 !e.EndsWith("@example.invalid",StringComparison.OrdinalIgnoreCase)||!new EmailAddressAttribute().IsValid(e)))
             throw new InvalidOperationException("DEV user flows require 2–10 explicitly allowlisted synthetic test email addresses.");
         var mode=section["MailboxMode"];
-        if (mode is not (null or "DurableDev")) throw new InvalidOperationException("Unknown DEV mailbox mode.");
-        return new(issuer,client,redirect,Array.AsReadOnly(emails),mode=="DurableDev");
+        if (mode is not (null or "DurableDev" or "MailtrapSandbox"))
+            throw new InvalidOperationException("Unknown DEV mailbox mode.");
+        MailtrapSandboxOptions? sandbox = null;
+        if (mode == "MailtrapSandbox")
+        {
+            if (issuer.AbsoluteUri != "https://ysuper-be-dev.onrender.com/" ||
+                client != "ysuper-web-dev" || redirect.AbsoluteUri != "https://ysuper-fe-dev.vercel.app/api/auth-callback" ||
+                !emails.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(["phase2-a@example.invalid", "phase2-b@example.invalid"]))
+                throw new InvalidOperationException("Sandbox is limited to exact YSuper DEV synthetic account flows.");
+            sandbox = new MailtrapSandboxOptions(section.GetValue<long>("Sandbox:Id"), section["Sandbox:ApiToken"] ?? "");
+        }
+        return new(issuer,client,redirect,Array.AsReadOnly(emails),mode=="DurableDev",sandbox);
     }
 }
 
@@ -64,6 +74,16 @@ public static class IdentityHttpHost
             if (services.Any(x=>x.ServiceType==typeof(IAccountVerificationMailbox)))
                 throw new InvalidOperationException("Conflicting mailbox adapter.");
             services.AddScoped<IAccountVerificationMailbox,DurableDevMailbox>();
+        }
+        if (settings.SandboxMailbox is not null)
+        {
+            if (services.Any(x=>x.ServiceType==typeof(IAccountVerificationMailbox)))
+                throw new InvalidOperationException("Conflicting mailbox adapter.");
+            // Dedicated HttpClient; disable redirects and do not use request logging/telemetry for proofs.
+            services.AddSingleton<IAccountVerificationMailbox>(sp => new MailtrapSandboxMailbox(
+                new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) {
+                    Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 64 * 1024
+                }, settings, sp.GetRequiredService<TimeProvider>()));
         }
         if(!services.Any(x=>x.ServiceType==typeof(IAccountVerificationMailbox)))
             throw new InvalidOperationException("User flows require an explicitly registered reviewed isolated mailbox adapter.");

@@ -4,6 +4,8 @@ import {randomBytes} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {ACCOUNTS,makeMailbox} from './mailbox.mjs';
+import {DEV_ORIGINS,preflight,openYmo,verifyIndependent,revokeLocal} from './miniapp.mjs';
+const g4=process.env.YSUPER_DEV_UAT_G4==='true';
 const BE='https://ysuper-be-dev.onrender.com',FE='https://ysuper-fe-dev.vercel.app';
 const sha=process.env.GITHUB_SHA, revision=/^[0-9a-f]{40}$/;
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='YSuperApp/YSuper-BE'||
@@ -41,7 +43,7 @@ async function recoverAndLogin(email,mailbox){
   const context=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block',ignoreHTTPSErrors:false});
   await context.route('**/*',route=>{
     const target=new URL(route.request().url());
-    return [BE,FE].includes(target.origin)?route.continue():route.abort();
+    return (g4?DEV_ORIGINS:[BE,FE]).includes(target.origin)?route.continue():route.abort();
   });
   const page=await context.newPage();
   page.setDefaultTimeout(45000);page.setDefaultNavigationTimeout(45000);
@@ -104,6 +106,7 @@ async function edit(record,value){
 try{
   const ready=await fetch(BE+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(30000)});
   check(ready.ok&&ready.headers.get('X-YSuper-Revision')===sha);
+  if(g4){stage='G4 exact enabled DEV preflight';await preflight();}
   stage='read-only sandbox access';
   const mailbox=makeMailbox({account:process.env.YSUPER_MAILTRAP_ACCOUNT,token:process.env.YSUPER_MAILTRAP_VIEWER_TOKEN});
   await mailbox.baseline(); // access must be proven before mutating either test account
@@ -114,6 +117,12 @@ try{
   const a=await recoverAndLogin(ACCOUNTS[0],mailbox);
   const b=await recoverAndLogin(ACCOUNTS[1],mailbox);
   stage='account isolation';check(a.original!==b.original);
+  if(g4){
+    stage='G4 real launch A';await openYmo(a);
+    stage='G4 real launch B';await openYmo(b);
+    stage='G4 independent local and parent revocation';await verifyIndependent(a,b,{signout,status});
+    console.log('PASS G4 hosted DEV: two real PKCE launches, one-time callback/bootstrap, distinct opaque leases, identity gate, independent local and parent revocation');
+  }else{
   const marker='G3 UAT '+randomBytes(5).toString('hex');a.needsRestore=true;
   stage='profile edit A';await edit(a,marker);
   await a.page.goto(FE+'/',{waitUntil:'domcontentloaded'});
@@ -127,13 +136,17 @@ try{
   stage='logout A independent B';await signout(a.page);a.loggedIn=false;
   check((await status(b.page)).status==='signed_in'&&(await status(b.page)).profile?.displayName===b.original);
   stage='logout B';await signout(b.page);b.loggedIn=false;
+  }
   stage='final exact revision';const final=await fetch(BE+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(20000)});
   check(final.ok&&final.headers.get('X-YSuper-Revision')===sha);
-  console.log('PASS G3 hosted DEV: A edit persisted and restored, home/profile, B unaffected, independent logout, exact BE revision');
+  if(!g4)console.log('PASS G3 hosted DEV: A edit persisted and restored, home/profile, B unaffected, independent logout, exact BE revision');
+  else console.log('PASS G4 exact BE revision after hosted checks');
 }catch{
   failed=true;console.error('FAIL hosted DEV UAT at '+stage);
 }finally{
   for(const s of sessions){
+    if(s.ymoGrant&&s.ymoPage){try{await revokeLocal(s);}catch{failed=true;console.error('FAIL cleanup: synthetic YMo lease revoke requires review');}delete s.ymoGrant;}
+    if(g4&&s.loggedIn&&new URL(s.page.url()).origin!==FE){s.page=await s.context.newPage();}
     if(s.needsRestore&&s.loggedIn&&s.original){
       try{await s.page.goto(FE+'/profile',{waitUntil:'domcontentloaded'});await edit(s,s.original);s.needsRestore=false;}
       catch{failed=true;console.error('FAIL cleanup: synthetic profile restore requires review');}

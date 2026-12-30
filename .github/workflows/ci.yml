@@ -67,7 +67,8 @@ jobs:
           dotnet run --project tests/IdentityServices/IdentityServices.csproj --configuration Release
       - name: Verify hosted DEV UAT isolated mailbox parser and runtime guard
         run: |
-          node --test tests/HostedDevUat/mailbox.test.mjs
+          node --test tests/HostedDevUat/mailbox.test.mjs tests/HostedDevUat/miniapp.test.mjs
+          node --check tests/HostedDevUat/miniapp.mjs
           node --check tests/HostedDevUat/run.mjs
           set +e
           node tests/HostedDevUat/run.mjs
@@ -282,22 +283,24 @@ jobs:
             *) echo "Unexpected forged HTTPS header result ($code)"; exit 1 ;;
           esac
 
-      - name: Verify exact DEV disabled YMo catalog and deny launch
+      - name: Verify exact DEV catalog state and deny generic launch
+        env:
+          EXPECT_YMO_ENABLED: ${{ vars.YSUPER_DEV_EXPECT_MINIAPP_ENABLED }}
         run: |
           base=https://ysuper-be-dev.onrender.com
           curl -fsS --max-time 20 -D "$RUNNER_TEMP/catalog-headers" -o "$RUNNER_TEMP/catalog" "$base/api/mini-apps"
           tr -d '\r' < "$RUNNER_TEMP/catalog-headers" | grep -Eiq '^cache-control:.*no-store'
-          python -c 'import json,sys; v=json.load(open(sys.argv[1])); assert len(v)==1 and set(v[0])=={"slug","displayName","enabled"} and v[0]["slug"]=="ymo" and v[0]["enabled"] is False' "$RUNNER_TEMP/catalog"
+          python -c 'import json,sys,os; v=json.load(open(sys.argv[1])); e=os.environ.get("EXPECT_YMO_ENABLED",""); assert e in ("","false","true"); assert len(v)==1 and set(v[0])=={"slug","displayName","enabled"} and v[0]["slug"]=="ymo" and v[0]["enabled"] is (e=="true")' "$RUNNER_TEMP/catalog"
           for slug in ymo missing YMO; do
             code=$(curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' --data '{"redirect":"https://foreign.example.invalid","subject":"synthetic-A"}' -D "$RUNNER_TEMP/launch-headers" -o /dev/null -w '%{http_code}' "$base/api/mini-apps/$slug/launch")
             test "$code" = 404
             ! grep -Eiq '^location:' "$RUNNER_TEMP/launch-headers"
           done
-          echo 'PASS DEV public catalog, YMo disabled, all launch attempts deny without redirects'
+          echo 'PASS DEV public catalog expected state, generic launch attempts deny without redirects'
 
   # Owner-requested opt-in only. No live UAT in pull requests, and no DB/deploy secrets here.
   hosted-uat-dev:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && contains(github.event.head_commit.message, '[dev-uat]')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && (contains(github.event.head_commit.message, '[dev-uat]') || contains(github.event.head_commit.message, '[dev-uat-g4]'))
     needs: release-dev
     name: hosted-uat-dev
     runs-on: ubuntu-24.04
@@ -330,6 +333,7 @@ jobs:
       - name: Run real synthetic-account browser UAT
         env:
           YSUPER_DEV_UAT: 'true'
+          YSUPER_DEV_UAT_G4: ${{ contains(github.event.head_commit.message, '[dev-uat-g4]') }}
           YSUPER_UAT_BROWSER_DIR: ${{ runner.temp }}/ysuper-dev-uat
           YSUPER_MAILTRAP_ACCOUNT: ${{ vars.YSUPER_MAILTRAP_ACCOUNT }}
           YSUPER_MAILTRAP_VIEWER_TOKEN: ${{ secrets.YSUPER_MAILTRAP_VIEWER_TOKEN }}

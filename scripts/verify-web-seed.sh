@@ -32,6 +32,22 @@ DO $$ BEGIN
     NOT EXISTS(SELECT 1 FROM "OpenIddictApplications" WHERE "ClientId"='ysuper-web-dev' AND "ClientType"='public' AND "ClientSecret" IS NULL)
  THEN RAISE EXCEPTION 'Unexpected seed scope'; END IF;
 END $$;
+SQL
+# Test exact separately approved DEV configuration script on the isolated fixture.
+psql_ci < scripts/profile-write-client-dev.sql
+psql_ci < scripts/profile-write-client-dev.sql
+psql_ci <<'SQL'
+DO $$ BEGIN
+ IF (SELECT count(*) FROM public."OpenIddictApplications" WHERE "ClientId"='ysuper-web-dev'
+   AND jsonb_array_length("Permissions"::jsonb)=7 AND "Permissions"::jsonb ? 'scp:profile.write'
+   AND "Requirements"::jsonb='["ft:pkce"]'::jsonb)<>1
+ THEN RAISE EXCEPTION 'Expected only limited client scope'; END IF;
+END $$;
+UPDATE public."OpenIddictApplications" SET "Permissions"=("Permissions"::jsonb || '["scp:admin.read"]'::jsonb)::text;
+SQL
+if psql_ci < scripts/profile-write-client-dev.sql ; then echo 'Unexpected permission drift accepted'; exit 1; fi
+psql_ci <<'SQL'
+UPDATE public."OpenIddictApplications" SET "Permissions"=("Permissions"::jsonb - 'scp:admin.read' - 'scp:profile.write')::text;
 -- Deliberate disposable drift. A role must not be created when conflicting client exists.
 DELETE FROM "AspNetRoles" WHERE "Name"='Customer';
 UPDATE "OpenIddictApplications" SET "ConsentType"='implicit' WHERE "ClientId"='ysuper-web-dev';

@@ -112,10 +112,12 @@ jobs:
       - name: Package exact verified build for one-shot release
         run: |
           dotnet publish YSuper-BE.csproj --configuration Release --no-restore -o "$RUNNER_TEMP/ysuper-release"
+          dotnet publish tools/IdentityWebSeed/IdentityWebSeed.csproj --configuration Release --no-restore -o "$RUNNER_TEMP/ysuper-seed-release"
           mkdir -p "$RUNNER_TEMP/release-artifact"
           printf '%s\n' "$(git rev-parse HEAD)" > "$RUNNER_TEMP/release-artifact/source-commit.txt"
           tar -czf "$RUNNER_TEMP/release-artifact/backend.tar.gz" -C "$RUNNER_TEMP/ysuper-release" .
-          (cd "$RUNNER_TEMP/release-artifact" && sha256sum backend.tar.gz > SHA256SUMS)
+          tar -czf "$RUNNER_TEMP/release-artifact/seed.tar.gz" -C "$RUNNER_TEMP/ysuper-seed-release" .
+          (cd "$RUNNER_TEMP/release-artifact" && sha256sum backend.tar.gz seed.tar.gz > SHA256SUMS)
       - name: Publish exact portable release
         uses: actions/upload-artifact@v4
         with:
@@ -202,6 +204,25 @@ jobs:
           YSUPER_MIGRATION_EXPECTED_DATABASE: ysuper
           YSUPER_MIGRATION_EXPECTED_ROLE: ysuper_schema_migrator
         run: dotnet "$RUNNER_TEMP/verified-backend/YSuper-BE.dll" --migrate
+      - name: Optional one-shot identity seed (exact approved DEV SHA only)
+        if: vars.YSUPER_DEV_SEED_PLAN_SHA == github.sha
+        env:
+          YSUPER_MIGRATION_CONNECTION: ${{ secrets.YSUPER_DEV_MIGRATION_CONNECTION }}
+          YSUPER_WEB_SEED_TARGET: dev-release
+          YSUPER_WEB_SEED_APPROVED_SHA: ${{ vars.YSUPER_DEV_SEED_PLAN_SHA }}
+          YSUPER_WEB_SEED_APPLY_SHA: ${{ vars.YSUPER_DEV_SEED_APPLY_SHA }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/dev
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$(git ls-remote origin refs/heads/dev | cut -f1)" = "$GITHUB_SHA"
+          test "$YSUPER_WEB_SEED_APPROVED_SHA" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/verified-seed"
+          tar -xzf release-artifact/seed.tar.gz -C "$RUNNER_TEMP/verified-seed"
+          dotnet "$RUNNER_TEMP/verified-seed/IdentityWebSeed.dll" release-plan
+          if [[ "$YSUPER_WEB_SEED_APPLY_SHA" == "$GITHUB_SHA" ]]; then
+            dotnet "$RUNNER_TEMP/verified-seed/IdentityWebSeed.dll" release-apply
+            dotnet "$RUNNER_TEMP/verified-seed/IdentityWebSeed.dll" release-plan
+          fi
       - name: Trigger exact Render DEV commit only after migration passes
         env:
           YSUPER_RENDER_DEV_DEPLOY_HOOK: ${{ secrets.YSUPER_RENDER_DEV_DEPLOY_HOOK }}

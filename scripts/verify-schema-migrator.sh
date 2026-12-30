@@ -47,8 +47,24 @@ pg -U ysuper_schema_migrator -d ysuper <<'SQL'
 DO $$ BEGIN
  IF to_regclass('public."FixtureNewTable"') IS NOT NULL OR
     EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public."UserProfiles"'::regclass AND attname='FixtureNullable' AND NOT attisdropped)
-    OR (SELECT count(*) FROM public."__EFMigrationsHistory")<>4
+    OR (SELECT count(*) FROM public."__EFMigrationsHistory")<>5
+    OR to_regclass('public."MiniAppSsoGrants"') IS NULL
  THEN RAISE EXCEPTION 'Fixture data/schema changed'; END IF;
+END $$;
+SQL
+# Review candidate scoped grant only against isolated fixture, not Neon.
+pg -U ysuper_schema_migrator -d ysuper < scripts/miniapp-grants-dev.sql
+pg -U ysuper_runtime -d ysuper <<'SQL'
+DO $$ BEGIN
+ IF NOT has_table_privilege(current_user,'public."MiniAppSsoGrants"','SELECT')
+    OR NOT has_column_privilege(current_user,'public."MiniAppSsoGrants"','CodeDigest','INSERT')
+    OR NOT has_column_privilege(current_user,'public."MiniAppSsoGrants"','LeaseDigest','UPDATE')
+    OR has_column_privilege(current_user,'public."MiniAppSsoGrants"','LeaseDigest','INSERT')
+    OR has_column_privilege(current_user,'public."MiniAppSsoGrants"','UserId','UPDATE')
+    OR has_column_privilege(current_user,'public."MiniAppSsoGrants"','CodeDigest','UPDATE')
+    OR has_table_privilege(current_user,'public."MiniAppSsoGrants"','DELETE,TRUNCATE,TRIGGER')
+    OR has_schema_privilege(current_user,'public','CREATE')
+ THEN RAISE EXCEPTION 'D-012 runtime scope mismatch'; END IF;
 END $$;
 SQL
 # Seed with the actual restricted table-owning fixture login, not a superuser.

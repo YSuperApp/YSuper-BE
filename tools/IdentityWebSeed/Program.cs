@@ -121,7 +121,9 @@ try
                 NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
                 AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
                 AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
-                     WHERE n.nspname='public' AND c.relkind='r' AND c.relowner=r.oid)=19 AS "Value"
+                     WHERE n.nspname='public' AND c.relkind='r' AND c.relowner=r.oid)=20
+                AND EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+                     WHERE n.nspname='public' AND c.relname='MiniAppSsoGrants' AND c.relkind='r' AND c.relowner=r.oid) AS "Value"
             FROM pg_roles r WHERE r.rolname=current_user
             """).SingleAsync(ct);
         if (!bounded) return Deny("overprivileged-or-wrong-owner", 2);

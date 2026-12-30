@@ -291,12 +291,15 @@ jobs:
           curl -fsS --max-time 20 -D "$RUNNER_TEMP/catalog-headers" -o "$RUNNER_TEMP/catalog" "$base/api/mini-apps"
           tr -d '\r' < "$RUNNER_TEMP/catalog-headers" | grep -Eiq '^cache-control:.*no-store'
           python -c 'import json,sys,os; v=json.load(open(sys.argv[1])); e=os.environ.get("EXPECT_YMO_ENABLED",""); assert e in ("","false","true"); assert len(v)==1 and set(v[0])=={"slug","displayName","enabled"} and v[0]["slug"]=="ymo" and v[0]["enabled"] is (e=="true")' "$RUNNER_TEMP/catalog"
-          for slug in ymo missing YMO; do
-            code=$(curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' --data '{"redirect":"https://foreign.example.invalid","subject":"synthetic-A"}' -D "$RUNNER_TEMP/launch-headers" -o /dev/null -w '%{http_code}' "$base/api/mini-apps/$slug/launch")
-            test "$code" = 404
+          for route in ymo/launch missing/launch YMO/launch ymo/LAUNCH ymo/launch/; do
+            expected=404
+            if [ "$EXPECT_YMO_ENABLED" = true ] && [ "$route" = ymo/launch ]; then expected=401; fi
+            code=$(curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' --data '{"redirect":"https://foreign.example.invalid","subject":"synthetic-A"}' -D "$RUNNER_TEMP/launch-headers" -o /dev/null -w '%{http_code}' "$base/api/mini-apps/$route")
+            echo "DEV anonymous launch route=$route actual=$code expected=$expected"
+            test "$code" = "$expected"
             ! grep -Eiq '^location:' "$RUNNER_TEMP/launch-headers"
           done
-          echo 'PASS DEV public catalog expected state, generic launch attempts deny without redirects'
+          echo 'PASS DEV public catalog expected state, exact guest launch denied and noncanonical launches 404 without redirects'
 
   # Owner-requested opt-in only. No live UAT in pull requests, and no DB/deploy secrets here.
   hosted-uat-dev:

@@ -361,6 +361,20 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
                 Regex.Matches(html,"<fieldset disabled>").Count==5 && html.Contains(new Uri(callback).GetLeftPart(UriPartial.Authority)+"/profile"),
                 "account UI gated, all five forms POST-only initially disabled, no reflected URL or challenge, canonical return");
         }
+        // Link-driven presentation flow is allowlisted and does not alter the existing POST contracts.
+        foreach(var flow in new[]{"register","verify","recovery"})
+        {
+            using var page=await guest.GetAsync(issuer+"identity/account?flow="+flow);
+            var html=await page.Content.ReadAsStringAsync();
+            Check(page.IsSuccessStatusCode && html.Contains($"id=\"{flow}-panel\" open") &&
+                Regex.Matches(html,"<details id=\u0022(?:register|verify|recovery)-panel\u0022 open>").Count==1,
+                "exact account flow opens one panel");
+        }
+        using(var badFlow=await guest.GetAsync(issuer+"identity/account?flow=evil-marker&flow=recovery"))
+        {
+            var html=await badFlow.Content.ReadAsStringAsync();
+            Check(badFlow.IsSuccessStatusCode && html.Contains("id=\"register-panel\" open") && !html.Contains("evil-marker"),"unknown/duplicate flow defaults safely");
+        }
         using(var script=await guest.GetAsync(issuer+"identity/account.js"))
         {
             var js=await script.Content.ReadAsStringAsync();

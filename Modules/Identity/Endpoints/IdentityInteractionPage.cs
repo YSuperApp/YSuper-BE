@@ -46,7 +46,7 @@ public static class IdentityInteractionPage
           <form id="register" method="post" action="/identity/register"><fieldset disabled>
           <label for="register-name">Tên hiển thị</label><input id="register-name" name="displayName" maxlength="80" autocomplete="name" required>
           <label for="register-email">Email thử nghiệm</label><input id="register-email" name="email" type="email" maxlength="254" autocomplete="username" required>
-          <label for="register-password">Mật khẩu (ít nhất 12 ký tự)</label><input id="register-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+          <label for="register-password">Mật khẩu (ít nhất {IdentityFoundation.MinimumPasswordLength} ký tự)</label><input id="register-password" name="password" type="password" minlength="{IdentityFoundation.MinimumPasswordLength}" maxlength="256" autocomplete="new-password" required>
           <button type="submit">Tạo tài khoản</button></fieldset><p role="status" aria-live="polite"></p></form></details>
           <details id="verify-panel"{verifyOpen}><summary>Xác minh email</summary>
           <form id="verify" method="post" action="/identity/verify"><fieldset disabled>
@@ -64,7 +64,7 @@ public static class IdentityInteractionPage
           <form id="reset" method="post" action="/identity/reset"><fieldset disabled>
           <label for="reset-id">Mã giao dịch khôi phục</label><input id="reset-id" name="challengeId" maxlength="36" autocomplete="off" required>
           <label for="reset-secret">Mã khôi phục riêng</label><input id="reset-secret" name="secret" type="password" maxlength="256" autocomplete="one-time-code" required>
-          <label for="reset-password">Mật khẩu mới (ít nhất 12 ký tự)</label><input id="reset-password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+          <label for="reset-password">Mật khẩu mới (ít nhất {IdentityFoundation.MinimumPasswordLength} ký tự)</label><input id="reset-password" name="password" type="password" minlength="{IdentityFoundation.MinimumPasswordLength}" maxlength="256" autocomplete="new-password" required>
           <button type="submit">Đặt lại mật khẩu</button></fieldset><p role="status" aria-live="polite"></p></form></details>
           <p><a href="{profile}">Quay về hồ sơ YSuper để bắt đầu đăng nhập mới</a></p>
           <noscript>Cần bật JavaScript để sử dụng biểu mẫu bảo mật. Không có dữ liệu nào được gửi.</noscript>

@@ -7,6 +7,8 @@ namespace YSuper_BE.Modules.Identity;
 
 public static class IdentityFoundation
 {
+    // Owner-approved project baseline; currently released only to DEV. Revisit assurance/MFA before production.
+    public const int MinimumPasswordLength = 8;
     // No server endpoints, cookie login, signing keys, or email sender enabled by the schema foundation.
     // The next reviewed PR must configure persistent environment-specific certificates and DP encryption,
     // a restricted mailbox, session/token validation/revocation and the actual public flows.
@@ -16,8 +18,12 @@ public static class IdentityFoundation
         {
             options.User.RequireUniqueEmail = true;
             options.SignIn.RequireConfirmedEmail = true;
-            options.Password.RequiredLength = 12;
-            options.Password.RequiredUniqueChars = 4;
+            options.Password.RequiredLength = MinimumPasswordLength;
+            options.Password.RequiredUniqueChars = 1;
+            options.Password.RequireDigit = false;
+            options.Password.RequireLowercase = false;
+            options.Password.RequireUppercase = false;
+            options.Password.RequireNonAlphanumeric = false;
             options.Lockout.AllowedForNewUsers = true;
             options.Lockout.MaxFailedAccessAttempts = 5;
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);

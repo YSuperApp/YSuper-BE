@@ -360,6 +360,9 @@ using(var runtime=IdentityRuntime.Load(Build(activation))!)
                 new[]{"register","verify","resend","recovery","reset"}.All(id=>html.Contains($"id=\"{id}\" method=\"post\" action=\"/identity/{id}\"")) &&
                 Regex.Matches(html,"<fieldset disabled>").Count==5 && html.Contains(new Uri(callback).GetLeftPart(UriPartial.Authority)+"/profile"),
                 "account UI gated, all five forms POST-only initially disabled, no reflected URL or challenge, canonical return");
+            Check(html.Contains("Mật khẩu (ít nhất 8 ký tự)") && html.Contains("Mật khẩu mới (ít nhất 8 ký tự)") &&
+                Regex.Matches(html,"minlength=\"8\"").Count==2 && !html.Contains("minlength=\"12\""),
+                "registration and recovery align with actual eight-character policy");
         }
         // Link-driven presentation flow is allowlisted and does not alter the existing POST contracts.
         foreach(var flow in new[]{"register","verify","recovery"})

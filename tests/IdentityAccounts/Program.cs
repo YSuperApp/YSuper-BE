@@ -80,8 +80,9 @@ services.AddScoped<CredentialLoginService>();
 await using var root = services.BuildServiceProvider();
 var prefix = "account-" + Guid.NewGuid().ToString("N") + "-";
 string Address(string s) => prefix + s + "@example.invalid";
-var pw = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + "Aa1!";
-var other = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + "Bb2!";
+// Exact minimum-length, single-character-class passwords exercise the owner-approved policy in isolated CI only.
+var pw = new string(Enumerable.Range(0,8).Select(_ => (char)('a' + RandomNumberGenerator.GetInt32(26))).ToArray());
+var other = new string(Enumerable.Range(0,8).Select(_ => (char)('0' + RandomNumberGenerator.GetInt32(10))).ToArray());
 async Task<T> With<T>(Func<IServiceProvider, Task<T>> work)
 {
     await using var scope = root.CreateAsyncScope();
@@ -153,9 +154,9 @@ Task<bool> AuthorizationStatus(string id,string status)=>With(async sp=>{
 });
 try
 {
-    Check(await Register(Address("invalid"), "short") == RegistrationStatus.Invalid && mailbox.Count == 0,
-        "password policy applied before registration");
-    Check(await Register(Address("a"), pw) == RegistrationStatus.Accepted, "valid registration accepted");
+    Check(await Register(Address("invalid"), "abcdefg") == RegistrationStatus.Invalid && mailbox.Count == 0,
+        "seven-character password rejected before registration");
+    Check(await Register(Address("a"), pw) == RegistrationStatus.Accepted, "eight lowercase characters accepted without composition requirement");
     var a = (await User(Address("a")))!;
     var ma = mailbox.Get(Address("a"));
     var ca = await Challenge(ma.Id);
@@ -314,7 +315,7 @@ try
         "purpose substitution denied");
     Check(!await Reset(recovery.Id,new string('0',64),other) && (await Challenge(recovery.Id)).Attempts==1,
         "incorrect recovery secret consumes attempt");
-    Check(!await Reset(recovery.Id,recovery.Secret,"short") && (await Challenge(recovery.Id)).ConsumedAt==null
+    Check(!await Reset(recovery.Id,recovery.Secret,"abcdefg") && (await Challenge(recovery.Id)).ConsumedAt==null
         && await Password(Address("a"),pw) && await Active(a.Id,s1)
         && await AuthorizationStatus(authorizationA,Statuses.Valid),"weak password rolls back challenge/session changes");
     clock.Advance(AccountVerificationService.DeliveryCooldown+TimeSpan.FromSeconds(1));
@@ -338,7 +339,7 @@ try
     Check(resets.Count(x=>x)==1 && after.SecurityStamp!=before.SecurityStamp
         && await Password(Address("a"),other) && !await Password(Address("a"),pw)
         && (await Challenge(latest.Id)).ConsumedAt.HasValue && mailbox.Notices(Address("a"))==1,
-        "concurrent reset commits once; password and security stamp rotated; notice once");
+        "eight digits accepted on reset without composition requirement; concurrent reset commits once; security stamp rotated; notice once");
     Check(!await Active(a.Id,s1) && !await Active(a.Id,s2) && !await Active(a.Id,authenticated!.Session.Id) && await Active(b.Id,s3)
         && await TokenStatus(tokenA,Statuses.Revoked) && await TokenStatus(refreshA,Statuses.Revoked)
         && await AuthorizationStatus(authorizationA,Statuses.Revoked)

@@ -16,7 +16,7 @@ class FixtureCheck extends Error {}
 const check=(condition,label)=>{if(!condition)throw new FixtureCheck(label);};
 const issuer=new URL(ISSUER);
 check(ISSUER==='https://ysuper-be-dev.onrender.com/'&&FE_ORIGIN==='https://ysuper-fe-dev.vercel.app'&&
-  CALLBACK===FE_ORIGIN+'/api/auth-callback'&&CLIENT==='ysuper-web-dev'&&SCOPE==='openid offline_access profile.read','exact pinned origins and client');
+  CALLBACK===FE_ORIGIN+'/api/auth-callback'&&CLIENT==='ysuper-web-dev'&&SCOPE==='openid offline_access profile.read profile.write','exact pinned origins and client');
 const ca=await readFile(process.env.FIXTURE_CA);
 const base={host:'127.0.0.1',port:5432,database:'ysuper_combined_ci',ssl:false,connectionTimeoutMillis:3000,query_timeout:5000};
 const admin=new pg.Pool({...base,user:'ysuper_ci',password:'fixture_only_password'});
@@ -204,6 +204,22 @@ try{
   stage='browser ownership';
   check((await json(await readAuth(bffs[0],a.bid+'; '+b.session))).status!=='signed_in','cross-browser session denied');
   check((await json(await readAuth(bffs[1],a.cookies))).profile.displayName==='Combined A','shared vault across instances');
+  stage='limited own-profile write';
+  const edit=(cookies,body,origin=FE_ORIGIN)=>bffs[0].auth(new Request(FE_ORIGIN+'/api/auth?action=profile',{
+    method:'POST',headers:{origin,'x-ysuper-bff':'1','content-type':'application/json',cookie:cookies},body:JSON.stringify(body)}));
+  const ap=(await json(await readAuth(bffs[0],a.cookies))).profile;
+  const bp=(await json(await readAuth(bffs[1],b.cookies))).profile;
+  const input={displayName:'Combined A updated',version:ap.version};
+  check((await edit(a.cookies,input,'https://wrong.example.invalid')).status===400,'cross-origin profile rejected');
+  check((await edit(a.cookies,{...input,subject:'other'})).status===400,'subject override rejected');
+  check((await edit(a.cookies,{...input,version:bp.version})).status===409,'different account version rejected');
+  await status(await edit(a.cookies,input),'updated');
+  check((await edit(a.cookies,input)).status===409,'stale edit rejected');
+  const current=(await json(await readAuth(bffs[1],a.cookies))).profile;
+  check(current.displayName==='Combined A updated'&&current.version!==ap.version,'actual BE update and new version visible across BFF instances');
+  check((await json(await readAuth(bffs[1],b.cookies))).profile.displayName==='Combined B','other profile unchanged');
+  await status(await edit(a.cookies,{displayName:'Combined A',version:current.version}),'updated');
+  console.log('PASS actual HTTPS scoped own profile write, CSRF, subject override, stale version, cross-account isolation and restore');
   const saved=await querySession(a.handle);
   check(saved.state==='active'&&saved.ciphertext&&saved.revocation_ciphertext&&
     !saved.ciphertext.includes(a.issued.access_token)&&!saved.ciphertext.includes(a.issued.refresh_token),'encrypted vault and proof');

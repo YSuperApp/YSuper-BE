@@ -23,6 +23,17 @@ public sealed class DevMiniAppBridgeOptions : IDisposable
             throw new InvalidOperationException("Exact DEV SSO configuration required.");
         Key=key.ToArray();Identity=identity;
     }
+    public static DevMiniAppBridgeOptions? Load(IConfiguration config,bool verifiedDevEdge,IdentityHttpOptions? identity,bool webVaultReady)
+    {
+        var section=config.GetSection("MiniApps:YMoDev");
+        if(!section.GetValue<bool>("Enabled"))return null;
+        var raw=section["ServiceKey"];
+        if(!verifiedDevEdge||!webVaultReady||identity is null||DevSsoGrantRepository.Digest(raw) is null||
+           raw==config["IdentityServer:UserFlows:WebVault:ServiceKey"]||raw==config["IdentityServer:UserFlows:WebVault:EncryptionKey"])
+            throw new InvalidOperationException("Exact DEV edge, identity, vault and independent SSO key required.");
+        var bytes=Convert.FromBase64String(raw!.Replace('-','+').Replace('_','/')+"=");
+        try{return new(bytes,identity);}finally{CryptographicOperations.ZeroMemory(bytes);}
+    }
     public void Dispose()=>CryptographicOperations.ZeroMemory(Key);
 }
 public static class DevMiniAppBridge
@@ -93,6 +104,20 @@ public static class DevMiniAppBridge
     {try{return await work();}catch(JsonException){return Results.BadRequest();}catch(BadHttpRequestException){return Results.BadRequest();}catch(Exception){return Results.StatusCode(503);}}
     public static void Map(WebApplication app,DevMiniAppBridgeOptions settings)
     {
+        // Exact authenticated launch; generic catalog launch remains a fail-closed fallback.
+        app.MapPost(Base+"/launch",(HttpContext http,AppDbContext db,SessionTokenBindingService binding,IdentityAccessPolicy access,
+            IOpenIddictAuthorizationManager auths,IOpenIddictApplicationManager apps)=>Safe(async()=>{
+            if(!Boundary(http))return Results.BadRequest();
+            var input=await http.Request.ReadFromJsonAsync<JsonElement>(Json,http.RequestAborted);
+            if(input.ValueKind!=JsonValueKind.Object||input.EnumerateObject().Any())return Results.BadRequest();
+            var ct=http.RequestAborted;await using var tx=await db.Database.BeginTransactionAsync(ct);
+            var bound=await binding.LockAndValidateAsync(http.User,settings.Identity.ClientId,true,ct);
+            if(bound is null||!http.User.HasScope(IdentityAccessPolicy.ReadProfile))return Results.Unauthorized();
+            var host=await CurrentAuthority(http.User,bound,settings,db,access,auths,apps,ct);
+            if(host is null)return Results.Unauthorized();
+            await tx.CommitAsync(ct);
+            return Results.Ok(new{next="https://ymo-fe-user.vercel.app/api/superapp/start"});
+        })).RequireAuthorization("ysuper-bound-user").WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
         app.MapPost(Base+"/authorize",(HttpContext http,AppDbContext db,SessionTokenBindingService binding,IdentityAccessPolicy access,
             IOpenIddictAuthorizationManager auths,IOpenIddictApplicationManager apps)=>Safe(async()=>{
             if(!Boundary(http))return Results.BadRequest();

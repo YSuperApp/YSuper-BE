@@ -87,7 +87,8 @@ public sealed class RenderFreeDevEdge
                 return;
             }
             if (identity && (IdentityHttpHost.IsFlowPath(context.Request.Path) ||
-                context.Request.Path.StartsWithSegments("/.well-known", StringComparison.OrdinalIgnoreCase)) &&
+                context.Request.Path.StartsWithSegments("/.well-known", StringComparison.OrdinalIgnoreCase) ||
+                context.Request.Path.StartsWithSegments("/api/mini-apps", StringComparison.OrdinalIgnoreCase)) &&
                 !TryApply(context.Request))
             {
                 context.Response.Headers.CacheControl = "no-store";

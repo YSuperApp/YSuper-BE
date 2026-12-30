@@ -4,6 +4,7 @@ using YSuper_BE.Data;
 using YSuper_BE.Health;
 using YSuper_BE.Infrastructure.Migrations;
 using YSuper_BE.Modules.Identity;
+using YSuper_BE.Modules.MiniApps;
 
 if (args.Contains("--migrate", StringComparer.Ordinal) || args.Contains("--migrate-check", StringComparer.Ordinal))
 {
@@ -80,6 +81,10 @@ if (identityRuntime is not null)
     app.UseAuthorization();
 }
 identityRuntime?.MapUserFlows(app);
+// G3 hosted DEV UAT passed. Expose only public disabled catalog on the verified DEV host.
+// Actual launch and SSO remain disabled; no new runtime credentials or data privileges.
+if (renderFreeEdge is not null && identityRuntime is not null)
+    app.MapDisabledMiniAppCatalog();
 app.MapControllers();
 var revision = Environment.GetEnvironmentVariable("RENDER_GIT_COMMIT") ??
     Environment.GetEnvironmentVariable("YSUPER_RELEASE_SHA");

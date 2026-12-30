@@ -39,6 +39,24 @@ public sealed class DevMiniAppBridgeOptions : IDisposable
 public static class DevMiniAppBridge
 {
     private const string Base="/api/mini-apps/ymo";
+    // ASP.NET literal routing is case-insensitive and accepts a trailing slash.
+    // Keep the D-012 paths canonical before authentication, including unknown slug denial.
+    public static void UseCanonicalRoutes(WebApplication app)
+    {
+        app.Use(async (http,next) =>
+        {
+            if (http.Request.Path.StartsWithSegments("/api/mini-apps",StringComparison.OrdinalIgnoreCase) &&
+                http.Request.Path.Value is not ("/api/mini-apps" or Base+"/launch" or Base+"/authorize" or
+                    Base+"/exchange" or Base+"/introspect" or Base+"/revoke"))
+            {
+                http.Response.Headers.CacheControl="no-store";
+                http.Response.StatusCode=404;
+                return;
+            }
+            await next(http);
+        });
+    }
+
     private const string ServicePrefix="YSuper-YMo-Service ";
     private const string Host="ysuper-be-dev.onrender.com";
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web){MaxDepth=5};

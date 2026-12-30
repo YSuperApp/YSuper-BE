@@ -75,6 +75,7 @@ else
     app.UseHttpsRedirection();
 }
 
+if (miniAppBridge is not null) DevMiniAppBridge.UseCanonicalRoutes(app);
 app.UseCors("Frontend");
 if (identityRuntime is not null)
 {
@@ -82,8 +83,7 @@ if (identityRuntime is not null)
     app.UseAuthorization();
 }
 identityRuntime?.MapUserFlows(app);
-// G3 hosted DEV UAT passed. Expose only public disabled catalog on the verified DEV host.
-// Actual launch and SSO remain disabled; no new runtime credentials or data privileges.
+// Expose registry on the verified DEV host; the authenticated D-012 bridge is opt-in.
 if (renderFreeEdge is not null && identityRuntime is not null)
     app.MapDisabledMiniAppCatalog(miniAppBridge is not null);
 if (miniAppBridge is not null) DevMiniAppBridge.Map(app,miniAppBridge);

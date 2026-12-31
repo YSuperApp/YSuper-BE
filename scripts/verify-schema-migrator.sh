@@ -71,7 +71,7 @@ SQL
 # Verify new notification grants using the same restricted runtime role, CI only.
 pg -U ysuper_schema_migrator -d ysuper < scripts/notification-grants-dev.sql
 pg -U ysuper_runtime -d ysuper <<'SQL'
-DO $ BEGIN
+DO $notification$ BEGIN
  IF NOT has_table_privilege(current_user,'public."NotificationInbox"','SELECT')
     OR NOT has_column_privilege(current_user,'public."NotificationInbox"','ReadAt','UPDATE')
     OR NOT has_column_privilege(current_user,'public."NotificationInbox"','Visible','INSERT')
@@ -84,7 +84,7 @@ DO $ BEGIN
     OR has_table_privilege(current_user,'public."NotificationPreferences"','DELETE,TRUNCATE,TRIGGER')
     OR has_schema_privilege(current_user,'public','CREATE')
  THEN RAISE EXCEPTION 'Notification runtime scope mismatch'; END IF;
-END $;
+END $notification$;
 SQL
 # Seed with the actual restricted table-owning fixture login, not a superuser.
 project=tools/IdentityWebSeed/IdentityWebSeed.csproj

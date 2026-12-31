@@ -131,7 +131,7 @@ public sealed class IdentityRuntime : IDisposable
         }
     }
 
-    public void Register(IServiceCollection services)
+    public void Register(IServiceCollection services,bool notificationsEnabled=false)
     {
         if(UserFlows is not null) IdentityHttpHost.Register(services,UserFlows);
         services.AddAuthentication();
@@ -158,6 +158,7 @@ public sealed class IdentityRuntime : IDisposable
                     .DisableSlidingRefreshTokenExpiration()
                     .SetRefreshTokenReuseLeeway(TimeSpan.Zero)
                     .RegisterScopes("profile.read", "profile.write", "admin.read");
+                if(notificationsEnabled)options.RegisterScopes(IdentityAccessPolicy.ReadNotifications,IdentityAccessPolicy.WriteNotifications);
                 foreach (var cert in signing) options.AddSigningCertificate(cert);
                 foreach (var cert in encryption) options.AddEncryptionCertificate(cert);
                 // Keep OpenIddict transport security, token storage and rolling refresh enabled.

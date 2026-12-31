@@ -17,6 +17,8 @@ public sealed class IdentityAccessPolicy(AppDbContext db)
     public const string ReadProfile = "profile.read";
     public const string WriteProfile = "profile.write";
     public const string ReadAdmin = "admin.read";
+    public const string ReadNotifications = "notifications.read";
+    public const string WriteNotifications = "notifications.write";
 
     // Fail closed on unknown/ambiguous memberships, including System on a human account.
     public async Task<string?> RoleAsync(ClaimsPrincipal principal,CancellationToken ct=default)
@@ -36,7 +38,7 @@ public sealed class IdentityAccessPolicy(AppDbContext db)
         var role=await RoleAsync(principal,ct);
         if(role is null) return false;
         return scopes.All(s=>s is Scopes.OpenId or Scopes.OfflineAccess ||
-            (role==Customer && s is ReadProfile or WriteProfile) ||
+            (role==Customer && s is ReadProfile or WriteProfile or ReadNotifications or WriteNotifications) ||
             (role==Admin && s==ReadAdmin));
     }
 
@@ -46,7 +48,7 @@ public sealed class IdentityAccessPolicy(AppDbContext db)
     {
         if(!principal.HasScope(requiredScope)) return false;
         var role=await RoleAsync(principal,ct);
-        return (role==Customer && requiredScope is ReadProfile or WriteProfile) ||
+        return (role==Customer && requiredScope is ReadProfile or WriteProfile or ReadNotifications or WriteNotifications) ||
             (role==Admin && requiredScope==ReadAdmin);
     }
 }

@@ -44,28 +44,46 @@ export async function leaseStatus(grant,fetcher=fetch){
 const same=(a,b)=>a?.issuer===b?.issuer&&a?.subject===b?.subject;
 export async function openYmo(record){
  const page=record.page;
- await page.goto(HOST+'/',{waitUntil:'domcontentloaded'});
- await page.getByText(record.original,{exact:false}).first().waitFor({timeout:30000});
- // Watch only exact endpoint responses; all values stay in process memory.
- const cb=page.waitForResponse(r=>endpoint(r.url(),YMO,'/api/superapp/callback'),{timeout:45000});
- const boot=page.waitForResponse(r=>endpoint(r.url(),YMO,'/api/superapp/bootstrap')&&r.request().method()==='POST',{timeout:45000});
- const identity=page.waitForResponse(r=>endpoint(r.url(),YMO_BE,'/api/customer/identity')&&r.request().method()==='GET'&&r.status()===200,{timeout:45000});
- const pending=Promise.all([cb,boot,identity]);pending.catch(()=>{});
- await page.getByText('Đặt xe',{exact:true}).first().click();
- const [callback,bootstrap,verified]=await pending;
- assert(validateCallback(callback.url())&&callback.status()===303);
- assert(bootstrap.ok()&&verified.ok());
- const grant=await bootstrap.json();
- assert(validateLease(grant));record.ymoGrant=grant;record.ymoPage=page;
- assert(same(grant.identity,await verified.json()));
- const browserCookies=await record.context.cookies(YMO);
- assert(!browserCookies.some(c=>c.name==='__Host-ymo-d012-tx'||c.name==='__Host-ymo-d012-bootstrap'));
- const here=new URL(page.url());assert(here.origin===YMO&&here.pathname==='/'&&!here.search&&!here.hash);
- // A replay must fail without using any raw lease in a URL.
- const replay=await record.context.request.get(callback.url(),{maxRedirects:0,timeout:15000});
- assert(replay.status()===400&&!replay.headers()['location']);
- assert(await postBff(page,'bootstrap',null)===401);
- return grant;
+ // Fixed, non-secret checkpoints: never print the exception, URL, token, response or subject.
+ let checkpoint='host home';
+ try{
+  await page.goto(HOST+'/',{waitUntil:'domcontentloaded'});
+  await page.getByText(record.original,{exact:false}).first().waitFor({timeout:30000});
+  const cb=page.waitForResponse(r=>endpoint(r.url(),YMO,'/api/superapp/callback'),{timeout:45000});
+  const boot=page.waitForResponse(r=>endpoint(r.url(),YMO,'/api/superapp/bootstrap')&&r.request().method()==='POST',{timeout:45000});
+  const identity=page.waitForResponse(r=>endpoint(r.url(),YMO_BE,'/api/customer/identity')&&r.request().method()==='GET'&&r.status()===200,{timeout:45000});
+  const pending=Promise.all([cb,boot]);pending.catch(()=>{});identity.catch(()=>{});
+  checkpoint='launch click';
+  await page.getByText('Đặt xe',{exact:true}).first().click();
+  checkpoint='callback and bootstrap responses';
+  const [callback,bootstrap]=await pending;
+  checkpoint='callback contract';
+  assert(validateCallback(callback.url())&&callback.status()===303);
+  checkpoint='bootstrap response';
+  assert(bootstrap.ok());
+  checkpoint='bootstrap lease contract';
+  const grant=await bootstrap.json();assert(validateLease(grant));
+  // Preserve the validated lease for existing revoke cleanup even if identity fails or times out.
+  record.ymoGrant=grant;record.ymoPage=page;
+  checkpoint='identity response';
+  const verified=await identity;assert(verified.ok());
+  checkpoint='identity binding';
+  assert(same(grant.identity,await verified.json()));
+  checkpoint='transient cookie clearance';
+  const browserCookies=await record.context.cookies(YMO);
+  assert(!browserCookies.some(c=>c.name==='__Host-ymo-d012-tx'||c.name==='__Host-ymo-d012-bootstrap'));
+  checkpoint='clean destination';
+  const here=new URL(page.url());assert(here.origin===YMO&&here.pathname==='/'&&!here.search&&!here.hash);
+  checkpoint='callback replay denial';
+  const replay=await record.context.request.get(callback.url(),{maxRedirects:0,timeout:15000});
+  assert(replay.status()===400&&!replay.headers()['location']);
+  checkpoint='bootstrap replay denial';
+  assert(await postBff(page,'bootstrap',null)===401);
+  return grant;
+ }catch{
+  console.error('FAIL G4 launch checkpoint: '+checkpoint);
+  throw Error('G4 launch checkpoint failed: '+checkpoint);
+ }
 }
 export async function revokeLocal(record){
  assert(record.ymoGrant&&record.ymoPage);

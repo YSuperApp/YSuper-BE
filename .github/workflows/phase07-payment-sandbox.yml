@@ -1,0 +1,36 @@
+name: Phase 07 payment sandbox candidate
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'Modules/Payments/**'
+      - 'tests/PaymentSandboxVerification/**'
+      - '.github/workflows/phase07-payment-sandbox.yml'
+permissions:
+  contents: read
+jobs:
+  verify-payment-sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ysuper_ci
+          POSTGRES_USER: ysuper_ci
+          POSTGRES_PASSWORD: fixture_only_password
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ysuper_ci -d ysuper_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore YSuper-BE.csproj --locked-mode
+      - run: dotnet build YSuper-BE.csproj --configuration Release --no-restore
+      - name: Verify isolated synthetic wallet, signed outcomes and reconciliation
+        env:
+          CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: dotnet run --project tests/PaymentSandboxVerification/PaymentSandboxVerification.csproj --configuration Release

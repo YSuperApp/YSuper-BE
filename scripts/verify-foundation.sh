@@ -121,11 +121,12 @@ cp "$work/web-session.sql" "$artifact/web-session.sql"
 cp "$work/miniapp-grant.sql" "$artifact/miniapp-grant.sql"
 cp "$work/notification.sql" "$artifact/notification.sql"
 cp scripts/notification-grants-dev.sql "$artifact/notification-grants-dev.sql"
+cp scripts/notification-client-scopes-dev.sql "$artifact/notification-client-scopes-dev.sql"
 cp scripts/miniapp-grants-dev.sql "$artifact/miniapp-grants-dev.sql"
 cp "$work/reviewed-base.sql" "$artifact/reviewed-base.sql"
 cp scripts/web-session-grants-dev.sql "$artifact/web-session-grants-dev.sql"
 git rev-parse HEAD > "$artifact/source-commit.txt"
 printf '%s\n' "$version" > "$artifact/ef-tool-version.txt"
-(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql reviewed-base.sql web-session-grants-dev.sql miniapp-grant.sql miniapp-grants-dev.sql notification.sql notification-grants-dev.sql > SHA256SUMS)
+(cd "$artifact" && sha256sum baseline.sql mailbox.sql web-session.sql reviewed-base.sql web-session-grants-dev.sql miniapp-grant.sql miniapp-grants-dev.sql notification.sql notification-grants-dev.sql notification-client-scopes-dev.sql > SHA256SUMS)
 echo 'PASS: application info, live, unready before migration, idempotent SQL apply, ready after migration, permitted/denied CORS and preflight' 
 

@@ -43,7 +43,23 @@ DO $$ BEGIN
    AND "Requirements"::jsonb='["ft:pkce"]'::jsonb)<>1
  THEN RAISE EXCEPTION 'Expected only limited client scope'; END IF;
 END $$;
+SQL
+# New independent scopes are candidate-only and not added by initial seed.
+psql_ci < scripts/notification-client-scopes-dev.sql
+psql_ci < scripts/notification-client-scopes-dev.sql
+psql_ci <<'SQL'
+DO $notify$ BEGIN
+ IF (SELECT count(*) FROM public."OpenIddictApplications" WHERE "ClientId"='ysuper-web-dev'
+   AND jsonb_array_length("Permissions"::jsonb)=9 AND "Permissions"::jsonb ? 'scp:profile.write'
+   AND "Permissions"::jsonb ? 'scp:notifications.read' AND "Permissions"::jsonb ? 'scp:notifications.write'
+   AND "Requirements"::jsonb='["ft:pkce"]'::jsonb)<>1
+ THEN RAISE EXCEPTION 'Unexpected notification scope'; END IF;
+END $notify$;
 UPDATE public."OpenIddictApplications" SET "Permissions"=("Permissions"::jsonb || '["scp:admin.read"]'::jsonb)::text;
+SQL
+if psql_ci < scripts/notification-client-scopes-dev.sql; then echo 'Unexpected notification permission drift accepted'; exit 1; fi
+psql_ci <<'SQL'
+UPDATE public."OpenIddictApplications" SET "Permissions"=("Permissions"::jsonb - 'scp:notifications.read' - 'scp:notifications.write')::text;
 SQL
 if psql_ci < scripts/profile-write-client-dev.sql ; then echo 'Unexpected permission drift accepted'; exit 1; fi
 psql_ci <<'SQL'

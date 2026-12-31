@@ -5,6 +5,7 @@ using YSuper_BE.Health;
 using YSuper_BE.Infrastructure.Migrations;
 using YSuper_BE.Modules.Identity;
 using YSuper_BE.Modules.MiniApps;
+using YSuper_BE.Modules.Notifications;
 
 if (args.Contains("--migrate", StringComparer.Ordinal) || args.Contains("--migrate-check", StringComparer.Ordinal))
 {
@@ -42,7 +43,8 @@ builder.Services.AddIdentityFoundation();
 var renderFreeEdge = RenderFreeDevEdge.Load(builder.Configuration);
 using var identityRuntime = IdentityRuntime.Load(builder.Configuration);
 using var miniAppBridge = DevMiniAppBridgeOptions.Load(builder.Configuration,renderFreeEdge is not null,identityRuntime?.UserFlows,identityRuntime?.WebVault is not null);
-identityRuntime?.Register(builder.Services);
+using var notifications = NotificationDevOptions.Load(builder.Configuration,renderFreeEdge is not null,identityRuntime?.UserFlows);
+identityRuntime?.Register(builder.Services, notifications is not null);
 if (identityRuntime?.UserFlows is not null)
 {
     builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
@@ -76,6 +78,7 @@ else
 }
 
 if (miniAppBridge is not null) DevMiniAppBridge.UseCanonicalRoutes(app);
+if(notifications is not null) NotificationDevEndpoints.UseBoundary(app);
 app.UseCors("Frontend");
 if (identityRuntime is not null)
 {
@@ -87,6 +90,7 @@ identityRuntime?.MapUserFlows(app);
 if (renderFreeEdge is not null && identityRuntime is not null)
     app.MapDisabledMiniAppCatalog(miniAppBridge is not null);
 if (miniAppBridge is not null) DevMiniAppBridge.Map(app,miniAppBridge);
+if(notifications is not null) NotificationDevEndpoints.Map(app,notifications);
 app.MapControllers();
 var revision = Environment.GetEnvironmentVariable("RENDER_GIT_COMMIT") ??
     Environment.GetEnvironmentVariable("YSUPER_RELEASE_SHA");

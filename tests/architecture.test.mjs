@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-const modules = ['Identity', 'Users', 'MiniApps'];
+const modules = ['Identity', 'Users', 'MiniApps', 'Notifications'];
 function walk(dir) { return readdirSync(dir,{withFileTypes:true}).flatMap(x=>x.isDirectory()?walk(join(dir,x.name)):[join(dir,x.name)]); }
 test('module files live in domain, features, contracts, infrastructure or endpoints',()=>{
  for(const module of modules) {

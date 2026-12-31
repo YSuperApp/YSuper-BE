@@ -47,7 +47,8 @@ pg -U ysuper_schema_migrator -d ysuper <<'SQL'
 DO $$ BEGIN
  IF to_regclass('public."FixtureNewTable"') IS NOT NULL OR
     EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public."UserProfiles"'::regclass AND attname='FixtureNullable' AND NOT attisdropped)
-    OR (SELECT count(*) FROM public."__EFMigrationsHistory")<>5
+    OR (SELECT count(*) FROM public."__EFMigrationsHistory")<>6
+    OR to_regclass('public."NotificationInbox"') IS NULL OR to_regclass('public."NotificationPreferences"') IS NULL
     OR to_regclass('public."MiniAppSsoGrants"') IS NULL
  THEN RAISE EXCEPTION 'Fixture data/schema changed'; END IF;
 END $$;
@@ -66,6 +67,24 @@ DO $$ BEGIN
     OR has_schema_privilege(current_user,'public','CREATE')
  THEN RAISE EXCEPTION 'D-012 runtime scope mismatch'; END IF;
 END $$;
+SQL
+# Verify new notification grants using the same restricted runtime role, CI only.
+pg -U ysuper_schema_migrator -d ysuper < scripts/notification-grants-dev.sql
+pg -U ysuper_runtime -d ysuper <<'SQL'
+DO $notification$ BEGIN
+ IF NOT has_table_privilege(current_user,'public."NotificationInbox"','SELECT')
+    OR NOT has_column_privilege(current_user,'public."NotificationInbox"','ReadAt','UPDATE')
+    OR NOT has_column_privilege(current_user,'public."NotificationInbox"','Visible','INSERT')
+    OR has_column_privilege(current_user,'public."NotificationInbox"','UserId','UPDATE')
+    OR has_column_privilege(current_user,'public."NotificationInbox"','Visible','UPDATE')
+    OR has_column_privilege(current_user,'public."NotificationInbox"','ReadAt','INSERT')
+    OR has_table_privilege(current_user,'public."NotificationInbox"','DELETE,TRUNCATE,TRIGGER')
+    OR NOT has_column_privilege(current_user,'public."NotificationPreferences"','TripUpdatesEnabled','UPDATE')
+    OR has_column_privilege(current_user,'public."NotificationPreferences"','UserId','UPDATE')
+    OR has_table_privilege(current_user,'public."NotificationPreferences"','DELETE,TRUNCATE,TRIGGER')
+    OR has_schema_privilege(current_user,'public','CREATE')
+ THEN RAISE EXCEPTION 'Notification runtime scope mismatch'; END IF;
+END $notification$;
 SQL
 # Seed with the actual restricted table-owning fixture login, not a superuser.
 project=tools/IdentityWebSeed/IdentityWebSeed.csproj

@@ -5,12 +5,14 @@ import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {ACCOUNTS,makeMailbox} from './mailbox.mjs';
 import {DEV_ORIGINS,preflight,openYmo,verifyIndependent,revokeLocal} from './miniapp.mjs';
+import {verifyG6,G6_SCOPE} from './notifications.mjs';
 const g4=process.env.YSUPER_DEV_UAT_G4==='true';
+const g6=process.env.YSUPER_DEV_UAT_G6==='true';
 const BE='https://ysuper-be-dev.onrender.com',FE='https://ysuper-fe-dev.vercel.app';
 const sha=process.env.GITHUB_SHA, revision=/^[0-9a-f]{40}$/;
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='YSuperApp/YSuper-BE'||
    process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/dev'||
-   process.env.GITHUB_REF_PROTECTED!=='true'||process.env.YSUPER_DEV_UAT!=='true'||!revision.test(sha??'')){
+   process.env.GITHUB_REF_PROTECTED!=='true'||process.env.YSUPER_DEV_UAT!=='true'||!revision.test(sha??'')||(g4&&g6)||(g6&&process.env.YSUPER_DEV_UAT_G6_APPROVED!=='true')){
   console.error('DENIED: protected YSuper-BE DEV job only');process.exit(2);
 }
 let stage='preflight',browser;
@@ -72,7 +74,7 @@ async function recoverAndLogin(email,mailbox){
   await page.waitForURL(u=>u.origin===BE&&u.pathname==='/connect/authorize');
   const u=new URL(page.url());
   check(u.searchParams.get('client_id')==='ysuper-web-dev'&&u.searchParams.get('redirect_uri')===FE+'/api/auth-callback'&&
-    u.searchParams.get('code_challenge_method')==='S256'&&u.searchParams.get('scope')==='openid offline_access profile.read profile.write');
+    u.searchParams.get('code_challenge_method')==='S256'&&u.searchParams.get('scope')===(g6?G6_SCOPE:'openid offline_access profile.read profile.write'));
   await page.locator('#email').fill(email);await page.locator('#password').fill(password);
   await page.getByRole('button',{name:'Đăng nhập',exact:true}).click();
   const consent=page.getByRole('button',{name:'Đồng ý và tiếp tục',exact:true});
@@ -107,6 +109,11 @@ try{
   const ready=await fetch(BE+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(30000)});
   check(ready.ok&&ready.headers.get('X-YSuper-Revision')===sha);
   if(g4){stage='G4 exact enabled DEV preflight';await preflight();}
+  if(g6){
+    stage='G6 read-only enabled FE preflight';
+    const guest=await fetch(FE+'/api/auth?action=notification-list',{method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),headers:{Origin:FE,'Content-Type':'application/json','X-YSuper-BFF':'1'},body:'{"after":null}'});
+    check(guest.status===401); // No recovery if FE notification gate is OFF.
+  }
   stage='read-only sandbox access';
   const mailbox=makeMailbox({account:process.env.YSUPER_MAILTRAP_ACCOUNT,token:process.env.YSUPER_MAILTRAP_VIEWER_TOKEN});
   await mailbox.baseline(); // access must be proven before mutating either test account
@@ -117,7 +124,13 @@ try{
   const a=await recoverAndLogin(ACCOUNTS[0],mailbox);
   const b=await recoverAndLogin(ACCOUNTS[1],mailbox);
   stage='account isolation';check(a.original!==b.original);
-  if(g4){
+  if(g6){
+    stage='G6 actual owner/read/preference/negative browser checks';
+    await verifyG6(a.page,b.page);
+    console.log('PASS G6 hosted browser: fixed event once for A, B isolated, read idempotent, preference restored; separate outbox replay proof required');
+    stage='G6 independent logout';await signout(a.page);a.loggedIn=false;
+    check((await status(b.page)).status==='signed_in');await signout(b.page);b.loggedIn=false;
+  }else if(g4){
     stage='G4 real launch A';await openYmo(a);
     stage='G4 real launch B';await openYmo(b);
     stage='G4 independent local and parent revocation';await verifyIndependent(a,b,{signout,status});
@@ -139,7 +152,8 @@ try{
   }
   stage='final exact revision';const final=await fetch(BE+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(20000)});
   check(final.ok&&final.headers.get('X-YSuper-Revision')===sha);
-  if(!g4)console.log('PASS G3 hosted DEV: A edit persisted and restored, home/profile, B unaffected, independent logout, exact BE revision');
+  if(g6)console.log('PASS G6 exact BE revision after browser checks; gate requires separate operator proof');
+  else if(!g4)console.log('PASS G3 hosted DEV: A edit persisted and restored, home/profile, B unaffected, independent logout, exact BE revision');
   else console.log('PASS G4 exact BE revision after hosted checks');
 }catch{
   failed=true;console.error('FAIL hosted DEV UAT at '+stage);

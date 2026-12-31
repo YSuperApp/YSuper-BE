@@ -14,7 +14,7 @@ const string Callback = "https://ysuper-fe-dev.vercel.app/api/auth-callback";
 const string DevHost = "ep-flat-heart-brsjan71.c-6.ap-southeast-1.aws.neon.tech";
 const string Approval = "APPLY YSuperApp/YSuper/dev/ysuper Customer ysuper-web-dev";
 string[] prior = ["20261226022637_InitialCreate", "20261228082752_IdentityFoundation", "20261229010000_IdentityMailboxOutbox"];
-string[] reviewedBaseline = [..prior, "20261229023000_IdentityWebSessionVault"];
+string[] reviewedBaseline = [..prior, "20261229023000_IdentityWebSessionVault", "20261230094000_MiniAppSsoGrantStore", "20261231090000_NotificationInbox"];
 string[] permissions = [Permissions.Endpoints.Authorization, Permissions.Endpoints.Token,
     Permissions.GrantTypes.AuthorizationCode, Permissions.GrantTypes.RefreshToken, Permissions.ResponseTypes.Code,
     Permissions.Prefixes.Scope + IdentityAccessPolicy.ReadProfile];
@@ -121,9 +121,11 @@ try
                 NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
                 AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
                 AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
-                     WHERE n.nspname='public' AND c.relkind='r' AND c.relowner=r.oid)=20
+                     WHERE n.nspname='public' AND c.relkind='r' AND c.relowner=r.oid)=22
                 AND EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
-                     WHERE n.nspname='public' AND c.relname='MiniAppSsoGrants' AND c.relkind='r' AND c.relowner=r.oid) AS "Value"
+                     WHERE n.nspname='public' AND c.relname='MiniAppSsoGrants' AND c.relkind='r' AND c.relowner=r.oid)
+                AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+                     WHERE n.nspname='public' AND c.relname IN ('NotificationInbox','NotificationPreferences') AND c.relkind='r' AND c.relowner=r.oid)=2 AS "Value"
             FROM pg_roles r WHERE r.rolname=current_user
             """).SingleAsync(ct);
         if (!bounded) return Deny("overprivileged-or-wrong-owner", 2);

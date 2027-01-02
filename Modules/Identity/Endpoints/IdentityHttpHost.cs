@@ -49,9 +49,11 @@ public sealed record IdentityHttpOptions(Uri Issuer,string ClientId,Uri Redirect
         MailtrapSandboxOptions? sandbox = null;
         if (mode == "MailtrapSandbox")
         {
+            var automatedTestEmails = emails.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            automatedTestEmails.Remove("tan@example.invalid");
             if (issuer.AbsoluteUri != "https://ysuper-be-dev.onrender.com/" ||
                 client != "ysuper-web-dev" || redirect.AbsoluteUri != "https://ysuper-fe-dev.vercel.app/api/auth-callback" ||
-                !emails.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(["phase2-a@example.invalid", "phase2-b@example.invalid"]))
+                !automatedTestEmails.SetEquals(["phase2-a@example.invalid", "phase2-b@example.invalid"]))
                 throw new InvalidOperationException("Sandbox is limited to exact YSuper DEV synthetic account flows.");
             sandbox = new MailtrapSandboxOptions(section.GetValue<long>("Sandbox:Id"), section["Sandbox:ApiToken"] ?? "");
         }

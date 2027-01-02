@@ -30,6 +30,30 @@ var sandboxConfig = new Dictionary<string,string?> {
 };
 var config = new ConfigurationBuilder().AddInMemoryCollection(sandboxConfig).Build();
 var sandboxSettings = IdentityHttpOptions.Load(config,new Uri("https://ysuper-be-dev.onrender.com/"))!;
+var manualSandboxConfig = new Dictionary<string,string?>(sandboxConfig) {
+    ["IdentityServer:UserFlows:TestEmails:2"] = "tan@example.invalid"
+};
+var manualSandboxSettings = IdentityHttpOptions.Load(
+    new ConfigurationBuilder().AddInMemoryCollection(manualSandboxConfig).Build(), sandboxSettings.Issuer)!;
+var manualHandler = new FixtureSandboxHandler();
+using (var manualMailbox = new MailtrapSandboxMailbox(new HttpClient(manualHandler),manualSandboxSettings,TimeProvider.System))
+{
+    await manualMailbox.NotifyPasswordChangedAsync("tan@example.invalid",default);
+    using var payload = JsonDocument.Parse(manualHandler.Body!);
+    Check(manualHandler.Calls == 1 &&
+        payload.RootElement.GetProperty("to")[0].GetProperty("email").GetString() == "tan@example.invalid",
+        "sandbox accepts the configured manual DEV recipient");
+}
+foreach (var invalidAddress in new[] { "another-tester@example.invalid", "tester@real.example" })
+{
+    var invalidConfig = new Dictionary<string,string?>(sandboxConfig) {
+        ["IdentityServer:UserFlows:TestEmails:2"] = invalidAddress
+    };
+    try {
+        IdentityHttpOptions.Load(new ConfigurationBuilder().AddInMemoryCollection(invalidConfig).Build(),sandboxSettings.Issuer);
+        throw new Exception("sandbox must reject an unapproved manual recipient");
+    } catch (InvalidOperationException) { Check(true,"sandbox rejects an unapproved manual recipient at configuration validation"); }
+}
 var handler = new FixtureSandboxHandler();
 using (var sandboxAdapter = new MailtrapSandboxMailbox(new HttpClient(handler),sandboxSettings,TimeProvider.System))
 {

@@ -75,6 +75,8 @@ jobs:
           code=$?
           set -e
           test "$code" = 2
+      - name: Verify Render deploy hook error reporting
+        run: python3 scripts/test_render_release.py
       - name: Verify embedded account UI script (Node VM)
         run: node --test tests/account-ui-script.test.mjs
       - name: Verify gated HTTPS OIDC discovery and encrypted Data Protection rotation

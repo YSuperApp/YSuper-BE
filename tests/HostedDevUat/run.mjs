@@ -106,7 +106,7 @@ async function edit(record,value){
 try{
   const ready=await fetch(BE+'/health/ready',{redirect:'error',signal:AbortSignal.timeout(30000)});
   check(ready.ok&&ready.headers.get('X-YSuper-Revision')===sha);
-  if(g4){stage='G4 exact enabled DEV preflight';await preflight();}
+  if(g4){await preflight(fetch,checkpoint=>{stage='G4 DEV preflight / '+checkpoint;});}
   stage='read-only sandbox access';
   const mailbox=makeMailbox({account:process.env.YSUPER_MAILTRAP_ACCOUNT,token:process.env.YSUPER_MAILTRAP_VIEWER_TOKEN});
   await mailbox.baseline(); // access must be proven before mutating either test account
@@ -118,8 +118,12 @@ try{
   const b=await recoverAndLogin(ACCOUNTS[1],mailbox);
   stage='account isolation';check(a.original!==b.original);
   if(g4){
-    stage='G4 real launch A';await openYmo(a);
-    stage='G4 real launch B';await openYmo(b);
+    const reportLaunchFailure=(checkpoint,statuses)=>{
+      stage+=' / '+checkpoint;
+      console.error('G4 launch HTTP status: '+JSON.stringify(statuses));
+    };
+    stage='G4 real launch A';await openYmo(a,reportLaunchFailure);
+    stage='G4 real launch B';await openYmo(b,reportLaunchFailure);
     stage='G4 independent local and parent revocation';await verifyIndependent(a,b,{signout,status});
     console.log('PASS G4 hosted DEV: two real PKCE launches, one-time callback/bootstrap, distinct opaque leases, identity gate, independent local and parent revocation');
   }else{
